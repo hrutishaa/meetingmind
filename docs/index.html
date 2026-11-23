@@ -42,7 +42,14 @@ th{color:var(--mut);font-weight:500}.ev{color:var(--mut);font-size:12px}.due{col
 <p class="muted">Balance is 1 − normalized Gini of talk time: 1.0 means everyone spoke equally.</p></section>
 <section class="card" style="grid-column:1/-1"><h2>3 · Action items</h2>
 <table><thead><tr><th>Owner</th><th>Task</th><th>Due</th><th>Said by / when</th></tr></thead><tbody id="items"></tbody></table>
-<div class="row"><button id="csv" disabled>Download CSV</button><span class="muted">Each item keeps the exact sentence it came from, so you can check it.</span></div></section>
+<p class="muted">Each item keeps the exact sentence it came from, so you can check it.</p>
+<h2 style="margin-top:16px" id="export">Export &amp; follow up</h2>
+<div class="row" style="margin-top:0"><label>Format <select id="x-fmt"><option value="email">Follow-up email draft</option><option value="slack">Slack message (Block Kit)</option>
+<option value="csv">CSV (Excel, Sheets, Notion)</option><option value="linear">Linear issues (GraphQL)</option><option value="jira">Jira issues (bulk create)</option></select></label>
+<label>Meeting <input id="x-title" value="Weekly sync" size="14"></label><label>held on <input id="x-date" type="date" value="2026-10-26"></label>
+<button id="x-copy" disabled>Copy</button><button id="x-dl" disabled>Download</button><button id="x-mail" disabled>Open in email app</button></div>
+<pre id="x-out" style="background:#0b0e1a;border-radius:8px;padding:10px;max-height:280px;overflow:auto;white-space:pre-wrap;font:12px/1.45 ui-monospace,Menlo,monospace"></pre>
+<p class="muted">Same payloads as <code>GET /meetings/{id}/export?format=</code> and <code>meetingmind export</code>, which can also post them to Slack, Linear or Jira with <code>--send</code>. Due dates are resolved from phrases like “by Friday” relative to the meeting day. The email is always a draft you review and send yourself.</p></section>
 <section class="card" style="grid-column:1/-1" id="dashboard"><h2>4 · Team dashboard <span class="muted">· across meetings, fictional sample team</span></h2>
 <div class="row" style="margin:0 0 12px"><label>Team <select id="d-team"><option value="">All teams</option></select></label>
 <span class="muted">as of <b id="d-asof">–</b> · overdue = still open and past its due date, resolved from phrases like “by Friday” on the meeting day</span>
@@ -113,7 +120,7 @@ function balance(sh){const n=sh.length,t=sh.reduce((a,b)=>a+b,0);if(n<=1||!t)ret
   const g=x.reduce((a,v,i)=>a+(2*(i+1)-n-1)*v,0)/(n*t);return Math.max(0,1-g*n/(n-1))}
 const esc=s=>s.replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const mmss=s=>`${Math.floor(s/60)}:${String(Math.round(s%60)).padStart(2,"0")}`;
-let last=[];
+let last=[],lastUs=[];
 function run(){
   const us=parse($("tx").value), talk={};let dec=0;
   us.forEach(u=>{talk[u.speaker]=(talk[u.speaker]||0)+Math.max(0,u.end-u.start);const l=u.text.toLowerCase();DEC.forEach(w=>dec+=l.split(w).length-1)});
@@ -123,12 +130,10 @@ function run(){
   $("k-items").textContent=last.length;$("k-bal").textContent=balance(rows.map(r=>r[1]/tot)).toFixed(2);$("k-dec").textContent=dec;
   $("share").innerHTML=rows.map(([s,t])=>`<tr><td>${esc(s)}</td><td><div class="bar" style="width:${(100*t/tot).toFixed(1)}%"></div></td><td>${(100*t/tot).toFixed(0)}%</td></tr>`).join("")||'<tr><td class="muted">No speakers yet</td></tr>';
   $("items").innerHTML=last.map(i=>`<tr><td><b>${esc(i.owner)}</b></td><td>${esc(i.task)}<div class="ev">“${esc(i.evidence)}”</div></td><td class="due">${i.due?esc(i.due):"—"}</td><td>${esc(i.speaker)} @ ${mmss(i.at)}</td></tr>`).join("")||'<tr><td colspan="4" class="muted">No action items found</td></tr>';
-  $("csv").disabled=!last.length; localStorage.setItem("mm-tx",$("tx").value);
+  lastUs=us;["x-copy","x-dl","x-mail"].forEach(id=>$(id).disabled=!us.length);localStorage.setItem("mm-tx",$("tx").value);
+  if(window.__xReady)renderExport();
 }
 $("run").onclick=run;$("sample").onclick=()=>{$("tx").value=SAMPLE;run()};$("clear").onclick=()=>{$("tx").value="";run()};
-$("csv").onclick=()=>{const q=v=>`"${String(v??"").replace(/"/g,'""')}"`;
-  const body=["owner,task,due,evidence,said_by,at_seconds",...last.map(i=>[i.owner,i.task,i.due,i.evidence,i.speaker,i.at.toFixed(0)].map(q).join(","))].join("\n");
-  const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([body],{type:"text/csv"}));a.download="action_items.csv";a.click()};
 // Live transcription (Web Speech API) for meetings you run.
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;let rec=null,t0=0;
 if(!SR){$("mic").disabled=true;$("mic").title="Speech recognition isn't supported in this browser (try Chrome or Edge)"}
@@ -213,4 +218,58 @@ $("d-team").onchange=renderDash;
 $("d-add").onclick=()=>{if(!parse($("tx").value).length)return;extra.push({title:`Your meeting ${extra.length+1}`,held_on:TEAM.as_of,team:"mine",transcript:$("tx").value,done:[]});
   if(![...$("d-team").options].some(o=>o.value==="mine")){const o=document.createElement("option");o.value=o.textContent="mine";$("d-team").appendChild(o)}renderDash()};
 renderDash();
+// ---- Export: same payloads as meetingmind/export.py (CI checks parity on the sample for every format) ----
+const XD=["Mon","Tue","Wed","Thu","Fri","Sat","Sun"],XM=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+const niceDate=s=>{if(!s)return"";const d=dU(s);return`${XD[wd(d)]} ${XM[d.getUTCMonth()]} ${d.getUTCDate()}`};
+const dueText=i=>i.due_on?`due ${niceDate(i.due_on)}`:i.due?`due ${i.due}`:"no due date";
+const byOwner=a=>{const g=new Map();a.forEach(i=>{if(!g.has(i.owner))g.set(i.owner,[]);g.get(i.owner).push(i)});return[...g]};
+const srcLine=(m,i)=>`From ${m.title} (${m.held_on}, team ${m.team||"default"}) · MeetingMind item #${i.id}`;
+const cell=v=>{let s=v==null?"":String(v);if(/^[=+\-@\t\r]/.test(s))s="'"+s;return/[,"\r\n]/.test(s)?`"${s.replace(/"/g,'""')}"`:s};
+const slackEsc=s=>s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+const pl=(n,w)=>`${n} ${w}${n===1?"":"s"}`;
+const enc=s=>encodeURIComponent(s).replace(/[!'()*]/g,c=>"%"+c.charCodeAt(0).toString(16).toUpperCase());
+const LINEAR_MUTATION="mutation IssueCreate($input: IssueCreateInput!) { issueCreate(input: $input) { success issue { id identifier url } } }";
+function exportItems(us,held){return actions(us).map((i,k)=>({id:k+1,owner:i.owner,task:i.task,due:i.due,due_on:resolveDue(i.due,held),evidence:i.evidence,status:"open"}))}
+function decisions(us){const out=[];us.forEach(u=>u.text.split(/(?<=[.!?])\s+/).forEach(s=>{s=s.trim();if(s&&DEC.some(w=>s.toLowerCase().includes(w))&&!out.includes(s))out.push(s)}));return out}
+function exportAs(fmt,m,items,dec,opt={}){
+  const team=m.team||"default";
+  if(fmt==="csv")return[["meeting","held_on","team","owner","task","due","due_on","status","evidence"],
+    ...items.map(i=>[m.title,m.held_on,team,i.owner,i.task,i.due,i.due_on,i.status||"open",i.evidence])].map(r=>r.map(cell).join(",")+"\r\n").join("");
+  if(fmt==="slack"){const title=`Action items · ${m.title}`,owners=byOwner(items);
+    const blocks=[{type:"header",text:{type:"plain_text",text:title.slice(0,150)}},
+      {type:"context",elements:[{type:"mrkdwn",text:slackEsc(`${niceDate(m.held_on)} · team ${team} · ${pl(items.length,"item")}, ${pl(owners.length,"owner")}`)}]}];
+    owners.slice(0,45).forEach(([o,its])=>{let t=[`*${slackEsc(o)}*`,...its.map(i=>{const d=i.status==="done"?"~":"";return`• ${d}${slackEsc(i.task)}${d} · _${slackEsc(dueText(i))}_`})].join("\n");
+      if(t.length>3000)t=t.slice(0,2999)+"…";blocks.push({type:"section",text:{type:"mrkdwn",text:t}})});
+    if(!items.length)blocks.push({type:"section",text:{type:"mrkdwn",text:"No action items in this meeting."}});
+    blocks.push({type:"context",elements:[{type:"mrkdwn",text:"Sent from MeetingMind · each item links back to the sentence it came from"}]});
+    return{text:`${title} (${items.length} items)`,blocks}}
+  if(fmt==="linear")return items.map(i=>{const input={teamId:opt.linear_team_id||"YOUR_LINEAR_TEAM_ID",title:i.task.slice(0,255),
+    description:`**Owner:** ${i.owner}  \n**Due:** ${dueText(i).replace(/^due /,"")}\n\n> ${i.evidence}\n\n${srcLine(m,i)}`};
+    if(i.due_on)input.dueDate=i.due_on;return{query:LINEAR_MUTATION,variables:{input}}});
+  if(fmt==="jira"){const P=t=>({type:"paragraph",content:[{type:"text",text:t}]}),ups=items.map(i=>{const fields={project:{key:opt.jira_project||"PROJ"},issuetype:{name:"Task"},
+      summary:i.task.slice(0,255),description:{type:"doc",version:1,content:[P(`Owner: ${i.owner} · ${dueText(i)}`),{type:"blockquote",content:[P(i.evidence)]},P(srcLine(m,i))]},labels:["meetingmind"]};
+      if(i.due_on)fields.duedate=i.due_on;return{fields}}),out=[];
+    for(let k=0;k<ups.length;k+=50)out.push({issueUpdates:ups.slice(k,k+50)});return out.length?out:[{issueUpdates:[]}]}
+  if(fmt==="email"){const to=opt.to||"",subject=`Follow-ups from ${m.title} (${niceDate(m.held_on)})`,open=items.filter(i=>(i.status||"open")==="open"),done=items.filter(i=>i.status==="done");
+    let L=["Hi all,","",`Thanks for joining ${m.title} on ${niceDate(m.held_on)}. `+(open.length?"Here are the action items we agreed on, by owner:":"There are no open action items from it.")];
+    byOwner(open).forEach(([o,its])=>{L.push("",o,...its.map(i=>`  - ${i.task} (${dueText(i)})`))});
+    if(done.length)L.push("","Already done:",...done.map(i=>`  - ${i.owner}: ${i.task}`));
+    if(dec&&dec.length)L.push("","Decisions:",...dec.map(d=>`  - ${d}`));
+    L.push("","If anything here is wrong or missing, reply and I'll update it.","","Thanks!");const body=L.join("\n")+"\n";
+    return{to,subject,body,mailto:`mailto:${enc(to).replace(/%40/g,"@").replace(/%2C/g,",")}?subject=${enc(subject)}&body=${enc(body)}`}}
+  throw new Error("unknown format "+fmt);
+}
+let xOut=null;
+function renderExport(){
+  const held=/^\d{4}-\d{2}-\d{2}$/.test($("x-date").value)?$("x-date").value:TEAM.as_of,m={title:$("x-title").value.trim()||"Meeting",held_on:held,team:"default"},fmt=$("x-fmt").value||"email";
+  xOut=exportAs(fmt,m,exportItems(lastUs,held),decisions(lastUs));
+  $("x-out").textContent=fmt==="csv"?xOut:fmt==="email"?`Subject: ${xOut.subject}\n\n${xOut.body}`:JSON.stringify(xOut,null,2);
+  $("x-mail").style.display=fmt==="email"?"":"none";
+}
+["x-fmt","x-title","x-date"].forEach(id=>{$(id).oninput=$(id).onchange=renderExport});
+$("x-copy").onclick=()=>navigator.clipboard&&navigator.clipboard.writeText($("x-out").textContent).then(()=>{$("x-copy").textContent="Copied ✓";setTimeout(()=>$("x-copy").textContent="Copy",1200)});
+$("x-dl").onclick=()=>{const f=$("x-fmt").value,[ext,type]=f==="csv"?["csv","text/csv"]:f==="email"?["txt","text/plain"]:["json","application/json"];
+  const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([$("x-out").textContent],{type}));a.download=`action_items_${f}.${ext}`;a.click()};
+$("x-mail").onclick=()=>{if(xOut&&xOut.mailto)window.location.href=xOut.mailto};
+window.__xReady=true;renderExport();
 </script></body></html>

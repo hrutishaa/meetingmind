@@ -1,4 +1,5 @@
-"""CLI: python -m meetingmind analyze transcript.txt [--llm] | eval [--llm] | dashboard (--db FILE | --sample)"""
+"""CLI: python -m meetingmind analyze transcript.txt [--llm] | eval [--llm] | dashboard (--db FILE | --sample)
+                         | export (transcript.txt | --db FILE --meeting ID) --format csv|slack|linear|jira|email [--send]"""
 
 import argparse
 import json
@@ -88,6 +89,51 @@ def _dashboard(args) -> int:
     return 0
 
 
+def _export(args) -> int:
+    from .export import ExportError, SENDABLE, decision_sentences, export, items_from_utterances, send
+    from .store import Store
+
+    if args.db:
+        if not Path(args.db).is_file():
+            print(f"no database at {args.db} (the API writes one when MEETINGMIND_DB is set)", file=sys.stderr)
+            return 2
+        store = Store(args.db)
+        meeting = store.get_meeting(args.meeting) if args.meeting else None
+        if meeting is None:
+            print("--db needs --meeting ID of a stored meeting (see GET /meetings)", file=sys.stderr)
+            return 2
+        items, utts = store.items(meeting["id"]), store.utterances(meeting["id"])
+    else:
+        raw = sys.stdin.read() if args.path == "-" else Path(args.path).read_text(encoding="utf-8")
+        utts = parse_transcript(raw)
+        held = (args.held_on or date.today()).isoformat()
+        title = args.title or (Path(args.path).stem.replace("_", " ").capitalize() if args.path != "-" else "Meeting")
+        meeting = {"title": title, "held_on": held, "team": args.team}
+        items = items_from_utterances(utts, held)
+    if args.status != "all":
+        items = [i for i in items if i["status"] == args.status]
+    payload = export(args.format, meeting, items, decisions=decision_sentences(utts),
+                     linear_team_id=args.linear_team_id, jira_project=args.jira_project, to=args.to)
+    if args.send:
+        if args.format not in SENDABLE:
+            print(f"--send works for {', '.join(SENDABLE)}; the {args.format} output is printed for you to use", file=sys.stderr)
+            return 2
+        try:
+            refs = send(args.format, payload)
+        except ExportError as exc:
+            print(f"send failed: {exc}", file=sys.stderr)
+            return 1
+        print(f"sent {len(items)} item(s) to {args.format}: {', '.join(refs)}")
+        return 0
+    if args.format == "csv":
+        sys.stdout.write(payload)
+    elif args.format == "email" and not args.json:
+        print(f"To: {payload['to']}\nSubject: {payload['subject']}\n\n{payload['body']}", end="")
+    else:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="meetingmind")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -106,8 +152,25 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("--team", help="only this team")
     d.add_argument("--as-of", type=date.fromisoformat, help="YYYY-MM-DD used for overdue/due-soon (default today)")
     d.add_argument("--json", action="store_true")
+    x = sub.add_parser("export", help="action items as CSV, a Slack message, Linear/Jira issues, or a follow-up email draft")
+    x.add_argument("path", nargs="?", help="transcript file, or - for stdin (or use --db/--meeting)")
+    x.add_argument("--db", help="SQLite file written by the API (MEETINGMIND_DB)")
+    x.add_argument("--meeting", type=int, help="meeting id in --db")
+    x.add_argument("--format", required=True, choices=["csv", "slack", "linear", "jira", "email"])
+    x.add_argument("--title", help="meeting title (transcript mode; default from the file name)")
+    x.add_argument("--held-on", type=date.fromisoformat, help="YYYY-MM-DD the meeting was held (default today)")
+    x.add_argument("--team", default="default")
+    x.add_argument("--status", choices=["open", "done", "all"], default="all", help="which items to export")
+    x.add_argument("--linear-team-id", help="Linear team UUID for issueCreate")
+    x.add_argument("--jira-project", help="Jira project key, e.g. OPS")
+    x.add_argument("--to", default="", help="recipients for the email draft (comma separated)")
+    x.add_argument("--json", action="store_true", help="email as JSON (subject, body, mailto link)")
+    x.add_argument("--send", action="store_true",
+                   help="post to Slack/Linear/Jira using MEETINGMIND_SLACK_WEBHOOK_URL, LINEAR_API_KEY or JIRA_* env vars")
     args = p.parse_args(argv)
-    return {"analyze": _analyze, "eval": _eval, "dashboard": _dashboard}[args.cmd](args)
+    if args.cmd == "export" and bool(args.path) == bool(args.db):
+        p.error("export needs a transcript path or --db FILE --meeting ID (not both)")
+    return {"analyze": _analyze, "eval": _eval, "dashboard": _dashboard, "export": _export}[args.cmd](args)
 
 
 if __name__ == "__main__":

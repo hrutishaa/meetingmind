@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -82,3 +83,35 @@ def test_store_update_item_rejects_unknown_columns():
 
     with pytest.raises(ValueError):
         Store().update_item(1, evidence="x")
+
+
+def test_export_csv_download(client):
+    m = post_sample(client)
+    r = client.get(f"/meetings/{m['id']}/export", params={"format": "csv"})
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/csv")
+    assert 'filename="meeting-1-action-items.csv"' in r.headers["content-disposition"]
+    lines = r.text.split("\r\n")
+    assert lines[0].startswith("meeting,held_on,team,owner") and len([x for x in lines if x]) == 6
+
+
+def test_export_json_formats_and_status_filter(client):
+    m = post_sample(client)
+    first = m["action_items"][0]["id"]
+    client.patch(f"/items/{first}", json={"status": "done"})
+    slack = client.get(f"/meetings/{m['id']}/export", params={"format": "slack"}).json()
+    assert slack["blocks"][0]["text"]["text"] == "Action items · Weekly sync" and "~" in json.dumps(slack)
+    jira = client.get(f"/meetings/{m['id']}/export", params={"format": "jira", "jira_project": "OPS", "status": "open"}).json()
+    assert len(jira[0]["issueUpdates"]) == 4 and jira[0]["issueUpdates"][0]["fields"]["project"] == {"key": "OPS"}
+    linear = client.get(f"/meetings/{m['id']}/export", params={"format": "linear", "linear_team_id": "t1"}).json()
+    assert len(linear) == 5 and linear[0]["variables"]["input"]["teamId"] == "t1"
+    mail = client.get(f"/meetings/{m['id']}/export", params={"format": "email", "to": "team@example.com"}).json()
+    assert mail["subject"] == "Follow-ups from Weekly sync (Mon Oct 26)" and "Already done:" in mail["body"]
+    assert "Decisions:" in mail["body"] and mail["mailto"].startswith("mailto:team@example.com?subject=")
+
+
+def test_export_validation(client):
+    post_sample(client)
+    assert client.get("/meetings/9/export", params={"format": "csv"}).status_code == 404
+    assert client.get("/meetings/1/export", params={"format": "pdf"}).status_code == 422
+    assert client.get("/meetings/1/export").status_code == 422
+    assert client.get("/meetings/1/export", params={"format": "jira", "jira_project": "ops; drop"}).status_code == 422

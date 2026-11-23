@@ -8,14 +8,15 @@ It's a note-taking tool for meetings you run: paste a transcript, upload WebVTT 
 
 ## Try it
 
-Open the [live demo](https://hrutishaa.github.io/meetingmind/), click **Load sample**, or press **🎙 Live transcribe** (Chrome/Edge) and talk. Scroll down for the **team dashboard** across a sample team's meetings, and add your own transcript to it. Everything runs in your browser.
+Open the [live demo](https://hrutishaa.github.io/meetingmind/), click **Load sample**, or press **🎙 Live transcribe** (Chrome/Edge) and talk. Under the action items, **Export & follow up** turns them into a follow-up email draft, a Slack message, a CSV, or Linear/Jira issues. Scroll down for the **team dashboard** across a sample team's meetings, and add your own transcript to it. Everything runs in your browser.
 
 ```bash
 pip install -e ".[dev]"
 python -m meetingmind analyze samples/weekly_sync.txt   # JSON: stats + action items
 python -m meetingmind eval                              # precision/recall on 10 labeled meetings
 python -m meetingmind dashboard --sample                # cross-meeting KPIs for a sample team
-python -m pytest -q                                     # 109 tests
+python -m meetingmind export samples/weekly_sync.txt --format email   # follow-up email draft
+python -m pytest -q                                     # 135 tests
 ```
 
 From the sample 75-second sync, it finds 5 action items across 3 owners, for example:
@@ -44,6 +45,7 @@ docker build -t meetingmind . && docker run -p 8000:8000 -v mm:/data meetingmind
 | `GET /meetings/{id}/items?status=open` | Action items for one meeting, optionally filtered by status. |
 | `GET /meetings/{id}/stats` | Talk share, balance score, questions, interruptions, decisions. |
 | `PATCH /items/{id}` | Partial update: mark done, reassign the owner, fix the task or due date. Only listed fields can change. |
+| `GET /meetings/{id}/export?format=` | Action items as CSV, a Slack message, Linear or Jira issue payloads, or a follow-up email draft (see below). |
 | `GET /dashboard?team=&as_of=` | Cross-meeting team dashboard: follow-through, owner load, overdue items, meeting load, talk balance trend (see below). |
 | `GET /kpis`, `GET /kpis/{name}` | The named SQL KPIs (open items by owner, completion rate by team, and more). |
 
@@ -93,6 +95,52 @@ Overdue:
 How "overdue" works: spoken due phrases ("by Friday", "tomorrow", "next week", "end of month", "Nov 20", "11/20") are resolved to a calendar date **relative to the day the meeting was held** and stored in `action_items.due_on` (`meetingmind/dues.py`). An item is overdue when it is still open and that date is before `as_of`. Phrases that can't be pinned to a date ("soon", "asap") stay undated and are counted as "open with no due date" instead of being guessed. `PATCH /items/{id}` with a new `due` re-resolves the date, and databases created by v0.4.0 get the new column and a backfill automatically on startup.
 
 All KPIs are SQL over the SQLite store (`DASHBOARD_SQL` in `meetingmind/dashboard.py`, one CTE for the team filter, bound parameters only). The demo page recomputes them in JavaScript for the static site, and CI checks that the page and `meetingmind dashboard --sample --json` produce identical output for all teams and each team.
+
+## Export and follow-up (CSV, Slack, Linear, Jira, email)
+
+Notes only help if the action items end up where the team already works. `meetingmind export`, `GET /meetings/{id}/export`, and the **Export & follow up** panel in the live demo turn one meeting's items into:
+
+| Format | What you get | Send it with |
+|---|---|---|
+| `email` | Follow-up email draft for the meeting owner: open items grouped by owner with due dates, what's already done, decisions, and a `mailto:` link | You review and send it yourself (never sent automatically) |
+| `slack` | Block Kit message, one section per owner, done items struck through | `--send` with `MEETINGMIND_SLACK_WEBHOOK_URL` (incoming webhook) |
+| `linear` | One GraphQL `issueCreate` body per item (title, markdown description with the quote, `dueDate`) | `--send --linear-team-id ID` with `LINEAR_API_KEY` |
+| `jira` | Jira Cloud `POST /rest/api/3/issue/bulk` bodies (ADF description, `duedate`, label `meetingmind`), split into chunks of 50 | `--send --jira-project KEY` with `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN` |
+| `csv` | RFC 4180 CSV for Excel, Sheets or a Notion import | Download or pipe it |
+
+```bash
+python -m meetingmind export samples/weekly_sync.txt --format email --title "Weekly sync" --held-on 2026-10-26 --to team@example.com
+python -m meetingmind export --db mm.db --meeting 3 --format jira --jira-project OPS --status open        # preview the payload
+python -m meetingmind export --db mm.db --meeting 3 --format slack --send                                # post it
+curl -OJ 'localhost:8000/meetings/1/export?format=csv'
+curl 'localhost:8000/meetings/1/export?format=email&to=team@example.com'
+```
+
+```text
+Subject: Follow-ups from Weekly sync (Mon Oct 26)
+
+Hi all,
+
+Thanks for joining Weekly sync on Mon Oct 26. Here are the action items we agreed on, by owner:
+
+Marcus
+  - Rerun the cohort query with the fixed timezone (due Fri Oct 30)
+  - Add retry with backoff to the sync job (no due date)
+
+Dana
+  - Send the customer the updated CSV export spec (no due date)
+  - Draft the FAQ for the support team (due Fri Nov 6)
+
+Priya
+  - Book the room and send the invite (due Tue Oct 27)
+
+Decisions:
+  - Okay, we decided to batch the sync into 500-record pages.
+  - Let's go with Tuesday.
+...
+```
+
+Design notes: every exporter is a pure function that returns the exact payload the target API expects, so it can be previewed, tested and pasted anywhere; sending is a separate opt-in step. Spoken due phrases are resolved against the meeting day ("by Friday" said on Mon Oct 26 becomes `2026-10-30`), and phrases that can't be pinned to a date are left out of `dueDate`/`duedate` instead of guessed. Every issue quotes the sentence it came from and links back to the meeting and item number. CSV cells that start with `=`, `+`, `-` or `@` are prefixed with `'` so transcript text can't run as a spreadsheet formula, and Slack text is escaped so `<`, `>` and `&` can't become mentions or links. Credentials come only from env vars, the server never sends anything itself, and error messages name the host but never include tokens or webhook URLs. Linear and Jira partial failures report how many issues were already created. The demo page builds the same payloads in JavaScript, and CI checks it matches the Python output for all five formats.
 
 ## Live streaming (WebSocket)
 
@@ -153,6 +201,7 @@ The misses are what rules can't do: pronouns and implicit volunteering ("I can t
 | `meetingmind/analytics.py` | Talk time and share per speaker, a balance score (1 − normalized Gini), questions, interruptions (overlapping turns), decisions. |
 | `meetingmind/store.py` | SQLite schema (meetings, utterances, action_items) (with `due_on`, the resolved due date) and named KPI queries: open items by owner, completion rate by team, average meeting length, talk share, items per meeting. |
 | `meetingmind/dashboard.py` | Cross-meeting dashboard: named SQL queries (summary, owner load, team meeting load, per-meeting trend, overdue), weekly talk-balance trend, text report, bundled sample team. |
+| `meetingmind/export.py` | Exporters (CSV, Slack Block Kit, Linear GraphQL, Jira bulk create, follow-up email draft) as pure functions, plus opt-in sending with credentials from env vars. |
 | `meetingmind/dues.py` | Resolves spoken due phrases to calendar dates relative to the meeting day; unknown phrases stay undated. |
 | `meetingmind/api.py` | FastAPI app: create meetings, list and update action items, read KPIs; OpenAPI docs at `/docs`; `/ws/live` WebSocket. |
 | `meetingmind/stream.py` | Live session: speaker turn detection, incremental action items, late items and retractions at the end of the stream. |
@@ -164,7 +213,7 @@ The misses are what rules can't do: pronouns and implicit volunteering ("I can t
 Rules are free, instant, deterministic and easy to test, so they're the baseline and the fallback. The LLM path adds recall on messy speech, but model output is checked against the transcript before anyone sees it, which catches hallucinated tasks and owners.
 
 ### Demo parity
-The browser demo (`docs/index.html`) is a JavaScript port of the same logic. CI runs `scripts/demo_parity.js` to check that the demo and the Python package extract identical action items from the sample and produce an identical team dashboard for the sample team.
+The browser demo (`docs/index.html`) is a JavaScript port of the same logic. CI runs `scripts/demo_parity.js` to check that the demo and the Python package extract identical action items from the sample and produce an identical team dashboard for the sample team and identical export payloads in all five formats.
 
 ## Roadmap
-Next: export action items to Slack / Linear / Jira / CSV and a follow-up email draft for the meeting owner. See [ROADMAP.md](ROADMAP.md).
+Done: M1 core, M2 API, M3 live streaming, M4 LLM mode with evals, M5 team dashboard, M6 integrations (v0.6.0). Next: sync back from Linear/Jira without duplicate issues, and a weekly digest. See [ROADMAP.md](ROADMAP.md).

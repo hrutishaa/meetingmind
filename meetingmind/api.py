@@ -3,6 +3,7 @@
 Run locally:   uvicorn meetingmind.api:app --reload   (docs at /docs)
 Docker:        docker build -t meetingmind . && docker run -p 8000:8000 meetingmind
 Dashboard:     GET /dashboard?team=&as_of= for cross-meeting KPIs (see dashboard.py)
+Export:        GET /meetings/{id}/export?format=csv|slack|linear|jira|email (see export.py)
 Live:          WebSocket /ws/live streams transcript chunks in and action items out (see stream.py)
 """
 
@@ -13,12 +14,13 @@ import os
 from datetime import date
 from typing import Literal, Optional
 
-from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field, ValidationError
 
 from . import __version__
 from .analytics import analyze
 from .dashboard import build_dashboard
+from .export import decision_sentences, export
 from .store import KPIS, Store
 from .stream import DEFAULT_PAUSE_S, StreamError, StreamSession
 from .transcript import parse_transcript
@@ -126,6 +128,27 @@ def create_app(db_path: str | None = None) -> FastAPI:
     def meeting_items(meeting_id: int, status: Optional[Literal["open", "done"]] = Query(None)) -> list[dict]:
         _meeting_or_404(meeting_id)
         return store.items(meeting_id, status)
+
+    @app.get("/meetings/{meeting_id}/export")
+    def export_meeting(
+        meeting_id: int,
+        format: Literal["csv", "slack", "linear", "jira", "email"] = Query(..., description="Target format."),
+        status: Optional[Literal["open", "done"]] = Query(None, description="Only items with this status."),
+        linear_team_id: Optional[str] = Query(None, max_length=64),
+        jira_project: Optional[str] = Query(None, pattern=r"^[A-Z][A-Z0-9_]{0,19}$"),
+        to: str = Query("", max_length=320, description="Recipients for the email draft."),
+    ):
+        """Action items as a CSV file, a Slack Block Kit message, Linear issueCreate bodies,
+        Jira bulk-create bodies, or a follow-up email draft (subject, body, mailto link).
+        Nothing is sent from the server; post the payload yourself or use `meetingmind export --send`."""
+        meeting = _meeting_or_404(meeting_id)
+        payload = export(format, meeting, store.items(meeting_id, status),
+                         decisions=decision_sentences(store.utterances(meeting_id)),
+                         linear_team_id=linear_team_id, jira_project=jira_project, to=to)
+        if format == "csv":
+            return Response(payload, media_type="text/csv; charset=utf-8",
+                            headers={"Content-Disposition": f'attachment; filename="meeting-{meeting_id}-action-items.csv"'})
+        return payload
 
     @app.patch("/items/{item_id}", response_model=ItemOut)
     def patch_item(item_id: int, body: ItemPatch) -> dict:
