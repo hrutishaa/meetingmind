@@ -1,5 +1,5 @@
 """CLI: python -m meetingmind analyze transcript.txt [--llm] | eval [--llm] | dashboard (--db FILE | --sample)
-                         | export (transcript.txt | --db FILE --meeting ID) --format csv|slack|linear|jira|email [--send]"""
+                         | export (transcript.txt | --db FILE --meeting ID) --format csv|slack|linear|jira|email [--send [--resend]]"""
 
 import argparse
 import json
@@ -112,17 +112,42 @@ def _export(args) -> int:
         items = items_from_utterances(utts, held)
     if args.status != "all":
         items = [i for i in items if i["status"] == args.status]
+    sent_before: dict[int, str] = {}
+    if args.db and args.format in SENDABLE and not args.resend:
+        # Export ledger: items that already reached this target are left out, so re-running never duplicates.
+        ledger = store.exported_refs(meeting["id"], args.format)
+        sent_before = {i["id"]: ledger[i["id"]] for i in items if i["id"] in ledger}
+        items = [i for i in items if i["id"] not in sent_before]
+        if sent_before:
+            print(f"skipping {len(sent_before)} item(s) already sent to {args.format} "
+                  f"({', '.join(sorted(set(sent_before.values())))}); use --resend to include them", file=sys.stderr)
+    if args.send and args.db and args.format in SENDABLE and not items:
+        print(f"nothing new to send to {args.format}")
+        return 0
     payload = export(args.format, meeting, items, decisions=decision_sentences(utts),
                      linear_team_id=args.linear_team_id, jira_project=args.jira_project, to=args.to)
     if args.send:
         if args.format not in SENDABLE:
             print(f"--send works for {', '.join(SENDABLE)}; the {args.format} output is printed for you to use", file=sys.stderr)
             return 2
+        recorded = 0
+
+        def remember(index: int, ref: str) -> None:
+            nonlocal recorded
+            if args.db:
+                store.record_export(items[index]["id"], args.format, ref)
+                recorded += 1
+
         try:
-            refs = send(args.format, payload)
+            refs = send(args.format, payload, on_created=remember)
         except ExportError as exc:
             print(f"send failed: {exc}", file=sys.stderr)
+            if recorded:
+                print(f"{recorded} item(s) were created and recorded; re-run to send only the rest", file=sys.stderr)
             return 1
+        if args.format == "slack":
+            for n in range(len(items)):
+                remember(n, "posted")
         print(f"sent {len(items)} item(s) to {args.format}: {', '.join(refs)}")
         return 0
     if args.format == "csv":
@@ -165,6 +190,8 @@ def main(argv: list[str] | None = None) -> int:
     x.add_argument("--jira-project", help="Jira project key, e.g. OPS")
     x.add_argument("--to", default="", help="recipients for the email draft (comma separated)")
     x.add_argument("--json", action="store_true", help="email as JSON (subject, body, mailto link)")
+    x.add_argument("--resend", action="store_true",
+                   help="with --db: include items the export ledger says were already sent to this target")
     x.add_argument("--send", action="store_true",
                    help="post to Slack/Linear/Jira using MEETINGMIND_SLACK_WEBHOOK_URL, LINEAR_API_KEY or JIRA_* env vars")
     args = p.parse_args(argv)

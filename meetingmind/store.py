@@ -23,6 +23,13 @@ CREATE TABLE IF NOT EXISTS action_items (
   owner TEXT NOT NULL, task TEXT NOT NULL, due TEXT, due_on TEXT, evidence TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'done'))
 );
+CREATE TABLE IF NOT EXISTS exports (
+  item_id INTEGER NOT NULL REFERENCES action_items(id) ON DELETE CASCADE,
+  target TEXT NOT NULL CHECK (target IN ('slack', 'linear', 'jira')),
+  ref TEXT NOT NULL,
+  exported_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+  PRIMARY KEY (item_id, target)
+);
 CREATE INDEX IF NOT EXISTS ix_utt_meeting ON utterances(meeting_id);
 CREATE INDEX IF NOT EXISTS ix_items_owner ON action_items(owner, status);
 """
@@ -165,6 +172,34 @@ class Store:
                     (*[changes[c] for c in cols], item_id),
                 )
         return self.get_item(item_id)
+
+    # --- export ledger: what already went to Slack/Linear/Jira, so re-sending never duplicates ---
+    def record_export(self, item_id: int, target: str, ref: str) -> None:
+        """Remember that an item reached a target (ref = issue key like ENG-12, or 'posted' for Slack)."""
+        with self.lock, self.db:
+            self.db.execute(
+                "INSERT INTO exports (item_id, target, ref) VALUES (?, ?, ?) "
+                "ON CONFLICT (item_id, target) DO UPDATE SET ref = excluded.ref, exported_at = excluded.exported_at",
+                (item_id, target, ref),
+            )
+
+    def exported_refs(self, meeting_id: int, target: str) -> dict[int, str]:
+        """{item_id: ref} for this meeting's items already sent to target."""
+        rows = self._rows(
+            """SELECT e.item_id, e.ref FROM exports e JOIN action_items a ON a.id = e.item_id
+               WHERE a.meeting_id = ? AND e.target = ?""",
+            (meeting_id, target),
+        )
+        return {r["item_id"]: r["ref"] for r in rows}
+
+    def exports(self, meeting_id: int) -> list[dict]:
+        """Export history for one meeting, oldest first."""
+        return self._rows(
+            """SELECT e.item_id, a.owner, a.task, e.target, e.ref, e.exported_at
+               FROM exports e JOIN action_items a ON a.id = e.item_id
+               WHERE a.meeting_id = ? ORDER BY e.exported_at, e.item_id, e.target""",
+            (meeting_id,),
+        )
 
     def kpi(self, name: str) -> list[dict]:
         return self._rows(KPIS[name])

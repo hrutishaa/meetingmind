@@ -115,3 +115,18 @@ def test_export_validation(client):
     assert client.get("/meetings/1/export", params={"format": "pdf"}).status_code == 422
     assert client.get("/meetings/1/export").status_code == 422
     assert client.get("/meetings/1/export", params={"format": "jira", "jira_project": "ops; drop"}).status_code == 422
+
+
+def test_export_ledger_endpoints_and_only_new(client):
+    m = post_sample(client)
+    mid, first = m["id"], m["action_items"][0]
+    assert client.get(f"/meetings/{mid}/exports").json() == []
+    assert client.get("/meetings/999/exports").status_code == 404
+    client.app.state.store.record_export(first["id"], "jira", "OPS-1")
+    ledger = client.get(f"/meetings/{mid}/exports").json()
+    assert [(r["item_id"], r["target"], r["ref"]) for r in ledger] == [(first["id"], "jira", "OPS-1")]
+    new = client.get(f"/meetings/{mid}/export", params={"format": "jira", "only_new": "true"}).json()
+    assert len(new[0]["issueUpdates"]) == 4
+    assert first["task"] not in {u["fields"]["summary"] for u in new[0]["issueUpdates"]}
+    full = client.get(f"/meetings/{mid}/export", params={"format": "jira"}).json()
+    assert len(full[0]["issueUpdates"]) == 5

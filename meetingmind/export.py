@@ -20,6 +20,7 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from datetime import date
 
 from .actions import extract_action_items
@@ -248,8 +249,12 @@ def _need(env, *names: str) -> list[str]:
     return [env[n].strip() for n in names]
 
 
-def send(fmt: str, payload, env: dict | None = None, opener=urllib.request.urlopen, timeout: float = 15.0) -> list[str]:
+def send(fmt: str, payload, env: dict | None = None, opener=urllib.request.urlopen, timeout: float = 15.0,
+         on_created: Callable[[int, str], None] | None = None) -> list[str]:
     """Deliver a payload built by `export`. Returns created references (issue keys/URLs) or ['ok'].
+
+    on_created(index, ref) runs as soon as each Linear/Jira issue exists (index = the item's
+    position in the payload), so a caller can record progress even if a later request fails.
 
     slack   MEETINGMIND_SLACK_WEBHOOK_URL (https incoming webhook)
     linear  LINEAR_API_KEY
@@ -280,6 +285,8 @@ def send(fmt: str, payload, env: dict | None = None, opener=urllib.request.urlop
                 raise ExportError(f"Linear refused an issue after {len(made)} were created: "
                                   f"{(data.get('errors') or [{}])[0].get('message', 'unknown error')}")
             made.append(res["issue"]["identifier"])
+            if on_created:
+                on_created(len(made) - 1, made[-1])
         return made
     if fmt == "jira":
         base, email, token = _need(env, "JIRA_BASE_URL", "JIRA_EMAIL", "JIRA_API_TOKEN")
@@ -287,8 +294,11 @@ def send(fmt: str, payload, env: dict | None = None, opener=urllib.request.urlop
             raise ExportError("JIRA_BASE_URL must be an https URL, e.g. https://acme.atlassian.net")
         auth = base64.b64encode(f"{email}:{token}".encode()).decode()
         made = []
+        offset = 0
         for body in payload:
-            if not body["issueUpdates"]:
+            n = len(body["issueUpdates"])
+            offset += n
+            if not n:
                 continue
             status, text = _post(base.rstrip("/") + "/rest/api/3/issue/bulk", body,
                                  {"Authorization": f"Basic {auth}", "Accept": "application/json"}, opener, timeout)
@@ -296,8 +306,13 @@ def send(fmt: str, payload, env: dict | None = None, opener=urllib.request.urlop
                 data = json.loads(text) if text else {}
             except ValueError:
                 data = {}
-            made += [i["key"] for i in data.get("issues", [])]
             errors = data.get("errors") or []
+            failed = {e.get("failedElementNumber") for e in errors}
+            ok_idx = [k for k in range(n) if k not in failed]  # Jira lists created issues in request order
+            for k, issue in zip(ok_idx, data.get("issues", [])):
+                made.append(issue["key"])
+                if on_created:
+                    on_created(offset - n + k, issue["key"])
             if status not in (200, 201) or errors:
                 ee = errors[0].get("elementErrors", {}) if errors else {}
                 detail = ee.get("errorMessages") or ee.get("errors")

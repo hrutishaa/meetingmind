@@ -3,7 +3,8 @@
 Run locally:   uvicorn meetingmind.api:app --reload   (docs at /docs)
 Docker:        docker build -t meetingmind . && docker run -p 8000:8000 meetingmind
 Dashboard:     GET /dashboard?team=&as_of= for cross-meeting KPIs (see dashboard.py)
-Export:        GET /meetings/{id}/export?format=csv|slack|linear|jira|email (see export.py)
+Export:        GET /meetings/{id}/export?format=csv|slack|linear|jira|email[&only_new=true] (see export.py)
+               GET /meetings/{id}/exports   (export ledger: what was already sent where)
 Live:          WebSocket /ws/live streams transcript chunks in and action items out (see stream.py)
 """
 
@@ -137,18 +138,29 @@ def create_app(db_path: str | None = None) -> FastAPI:
         linear_team_id: Optional[str] = Query(None, max_length=64),
         jira_project: Optional[str] = Query(None, pattern=r"^[A-Z][A-Z0-9_]{0,19}$"),
         to: str = Query("", max_length=320, description="Recipients for the email draft."),
+        only_new: bool = Query(False, description="Slack/Linear/Jira: leave out items already sent there (export ledger)."),
     ):
         """Action items as a CSV file, a Slack Block Kit message, Linear issueCreate bodies,
         Jira bulk-create bodies, or a follow-up email draft (subject, body, mailto link).
         Nothing is sent from the server; post the payload yourself or use `meetingmind export --send`."""
         meeting = _meeting_or_404(meeting_id)
-        payload = export(format, meeting, store.items(meeting_id, status),
+        items = store.items(meeting_id, status)
+        if only_new and format in ("slack", "linear", "jira"):
+            done = store.exported_refs(meeting_id, format)
+            items = [i for i in items if i["id"] not in done]
+        payload = export(format, meeting, items,
                          decisions=decision_sentences(store.utterances(meeting_id)),
                          linear_team_id=linear_team_id, jira_project=jira_project, to=to)
         if format == "csv":
             return Response(payload, media_type="text/csv; charset=utf-8",
                             headers={"Content-Disposition": f'attachment; filename="meeting-{meeting_id}-action-items.csv"'})
         return payload
+
+    @app.get("/meetings/{meeting_id}/exports")
+    def meeting_exports(meeting_id: int) -> list[dict]:
+        """Export ledger: which items already reached Slack, Linear or Jira, with the issue key and time."""
+        _meeting_or_404(meeting_id)
+        return store.exports(meeting_id)
 
     @app.patch("/items/{item_id}", response_model=ItemOut)
     def patch_item(item_id: int, body: ItemPatch) -> dict:

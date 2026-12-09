@@ -45,7 +45,8 @@ docker build -t meetingmind . && docker run -p 8000:8000 -v mm:/data meetingmind
 | `GET /meetings/{id}/items?status=open` | Action items for one meeting, optionally filtered by status. |
 | `GET /meetings/{id}/stats` | Talk share, balance score, questions, interruptions, decisions. |
 | `PATCH /items/{id}` | Partial update: mark done, reassign the owner, fix the task or due date. Only listed fields can change. |
-| `GET /meetings/{id}/export?format=` | Action items as CSV, a Slack message, Linear or Jira issue payloads, or a follow-up email draft (see below). |
+| `GET /meetings/{id}/export?format=` | Action items as CSV, a Slack message, Linear or Jira issue payloads, or a follow-up email draft (see below). Add `&only_new=true` for Slack/Linear/Jira to leave out items already sent there. |
+| `GET /meetings/{id}/exports` | Export ledger: which items already reached Slack, Linear or Jira, with the issue key and time. |
 | `GET /dashboard?team=&as_of=` | Cross-meeting team dashboard: follow-through, owner load, overdue items, meeting load, talk balance trend (see below). |
 | `GET /kpis`, `GET /kpis/{name}` | The named SQL KPIs (open items by owner, completion rate by team, and more). |
 
@@ -114,6 +115,16 @@ python -m meetingmind export --db mm.db --meeting 3 --format jira --jira-project
 python -m meetingmind export --db mm.db --meeting 3 --format slack --send                                # post it
 curl -OJ 'localhost:8000/meetings/1/export?format=csv'
 curl 'localhost:8000/meetings/1/export?format=email&to=team@example.com'
+```
+
+**Re-sending never duplicates issues.** For a stored meeting (`--db`), every item that reaches Slack, Linear or Jira is written to an export ledger (`exports` table: item, target, issue key, time) the moment it's created. Run the same command again after a new meeting or a fix and only the new items go out; if a send fails halfway (rate limit, bad field), the items that were already created are recorded, so re-running sends just the rest. `--resend` ignores the ledger on purpose, and `GET /meetings/{id}/exports` shows the history.
+
+```text
+$ python -m meetingmind export --db mm.db --meeting 3 --format linear --linear-team-id $TEAM --send
+sent 5 item(s) to linear: ENG-41, ENG-42, ENG-43, ENG-44, ENG-45
+$ python -m meetingmind export --db mm.db --meeting 3 --format linear --linear-team-id $TEAM --send
+skipping 5 item(s) already sent to linear (ENG-41, ENG-42, ENG-43, ENG-44, ENG-45); use --resend to include them
+nothing new to send to linear
 ```
 
 ```text
@@ -199,7 +210,7 @@ The misses are what rules can't do: pronouns and implicit volunteering ("I can t
 | `meetingmind/transcript.py` | Parses `[00:01:23] Name: text`, `Name: text` and WebVTT `<v Name>` cues into timed utterances; estimates timing when there are no timestamps. |
 | `meetingmind/actions.py` | Finds commitments ("I'll…"), assignments ("Dana, can you…", "Marcus to…") and explicit "Action item:" lines, plus due dates. Never invents an owner who wasn't in the meeting, and keeps the verbatim sentence as evidence. |
 | `meetingmind/analytics.py` | Talk time and share per speaker, a balance score (1 − normalized Gini), questions, interruptions (overlapping turns), decisions. |
-| `meetingmind/store.py` | SQLite schema (meetings, utterances, action_items) (with `due_on`, the resolved due date) and named KPI queries: open items by owner, completion rate by team, average meeting length, talk share, items per meeting. |
+| `meetingmind/store.py` | SQLite schema (meetings, utterances, action_items with `due_on`, the resolved due date, and the `exports` ledger) and named KPI queries: open items by owner, completion rate by team, average meeting length, talk share, items per meeting. |
 | `meetingmind/dashboard.py` | Cross-meeting dashboard: named SQL queries (summary, owner load, team meeting load, per-meeting trend, overdue), weekly talk-balance trend, text report, bundled sample team. |
 | `meetingmind/export.py` | Exporters (CSV, Slack Block Kit, Linear GraphQL, Jira bulk create, follow-up email draft) as pure functions, plus opt-in sending with credentials from env vars. |
 | `meetingmind/dues.py` | Resolves spoken due phrases to calendar dates relative to the meeting day; unknown phrases stay undated. |
@@ -216,4 +227,4 @@ Rules are free, instant, deterministic and easy to test, so they're the baseline
 The browser demo (`docs/index.html`) is a JavaScript port of the same logic. CI runs `scripts/demo_parity.js` to check that the demo and the Python package extract identical action items from the sample and produce an identical team dashboard for the sample team and identical export payloads in all five formats.
 
 ## Roadmap
-Done: M1 core, M2 API, M3 live streaming, M4 LLM mode with evals, M5 team dashboard, M6 integrations (v0.6.0). Next: sync back from Linear/Jira without duplicate issues, and a weekly digest. See [ROADMAP.md](ROADMAP.md).
+Done: M1 core, M2 API, M3 live streaming, M4 LLM mode with evals, M5 team dashboard, M6 integrations (v0.6.0), M7a export ledger so re-sending never duplicates issues (v0.7.0). Next: pull status back from Linear/Jira, and a weekly digest. See [ROADMAP.md](ROADMAP.md).

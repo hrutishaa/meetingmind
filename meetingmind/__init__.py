@@ -12,4 +12,4 @@ __all__ = [
     "extract_action_items",
     "parse_transcript",
 ]
-__version__ = "0.6.0"
+__version__ = "0.7.0"
