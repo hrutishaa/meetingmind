@@ -130,3 +130,14 @@ def test_export_ledger_endpoints_and_only_new(client):
     assert first["task"] not in {u["fields"]["summary"] for u in new[0]["issueUpdates"]}
     full = client.get(f"/meetings/{mid}/export", params={"format": "jira"}).json()
     assert len(full[0]["issueUpdates"]) == 5
+
+
+def test_export_ledger_shows_tracker_state_after_sync(client):
+    m = post_sample(client)
+    store, first = client.app.state.store, m["action_items"][0]
+    store.record_export(first["id"], "linear", "ENG-1")
+    row = client.get(f"/meetings/{m['id']}/exports").json()[0]
+    assert row["remote_state"] is None and row["synced_at"] is None
+    store.record_remote_state(first["id"], "linear", "In Review")
+    row = client.get(f"/meetings/{m['id']}/exports").json()[0]
+    assert row["remote_state"] == "In Review" and row["synced_at"]

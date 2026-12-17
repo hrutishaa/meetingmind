@@ -4,7 +4,8 @@ Run locally:   uvicorn meetingmind.api:app --reload   (docs at /docs)
 Docker:        docker build -t meetingmind . && docker run -p 8000:8000 meetingmind
 Dashboard:     GET /dashboard?team=&as_of= for cross-meeting KPIs (see dashboard.py)
 Export:        GET /meetings/{id}/export?format=csv|slack|linear|jira|email[&only_new=true] (see export.py)
-               GET /meetings/{id}/exports   (export ledger: what was already sent where)
+               GET /meetings/{id}/exports   (export ledger: what was already sent where, and the
+                                             Linear/Jira state seen by the last `meetingmind sync`)
 Live:          WebSocket /ws/live streams transcript chunks in and action items out (see stream.py)
 """
 
@@ -158,7 +159,10 @@ def create_app(db_path: str | None = None) -> FastAPI:
 
     @app.get("/meetings/{meeting_id}/exports")
     def meeting_exports(meeting_id: int) -> list[dict]:
-        """Export ledger: which items already reached Slack, Linear or Jira, with the issue key and time."""
+        """Export ledger: which items already reached Slack, Linear or Jira, with the issue key and time.
+
+        remote_state/synced_at show what Linear or Jira said at the last `meetingmind sync`
+        (null until the first sync). The server itself never calls out to the trackers."""
         _meeting_or_404(meeting_id)
         return store.exports(meeting_id)
 

@@ -28,6 +28,8 @@ CREATE TABLE IF NOT EXISTS exports (
   target TEXT NOT NULL CHECK (target IN ('slack', 'linear', 'jira')),
   ref TEXT NOT NULL,
   exported_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+  remote_state TEXT,
+  synced_at TEXT,
   PRIMARY KEY (item_id, target)
 );
 CREATE INDEX IF NOT EXISTS ix_utt_meeting ON utterances(meeting_id);
@@ -72,11 +74,16 @@ class Store:
         self._migrate()
 
     def _migrate(self) -> None:
-        """v0.5.0 added action_items.due_on (resolved calendar date); upgrade older databases in place."""
+        """Upgrade older databases in place: v0.5.0 added action_items.due_on (resolved calendar
+        date), v0.8.0 added exports.remote_state/synced_at (what Linear or Jira said at the last sync)."""
         cols = {r["name"] for r in self.db.execute("PRAGMA table_info(action_items)")}
+        ecols = {r["name"] for r in self.db.execute("PRAGMA table_info(exports)")}
         with self.lock, self.db:
             if "due_on" not in cols:
                 self.db.execute("ALTER TABLE action_items ADD COLUMN due_on TEXT")
+            for col in ("remote_state", "synced_at"):
+                if col not in ecols:
+                    self.db.execute(f"ALTER TABLE exports ADD COLUMN {col} TEXT")
             rows = self.db.execute(
                 """SELECT a.id, a.due, m.held_on FROM action_items a JOIN meetings m ON m.id = a.meeting_id
                    WHERE a.due IS NOT NULL AND a.due_on IS NULL"""
@@ -179,7 +186,8 @@ class Store:
         with self.lock, self.db:
             self.db.execute(
                 "INSERT INTO exports (item_id, target, ref) VALUES (?, ?, ?) "
-                "ON CONFLICT (item_id, target) DO UPDATE SET ref = excluded.ref, exported_at = excluded.exported_at",
+                "ON CONFLICT (item_id, target) DO UPDATE SET ref = excluded.ref, exported_at = excluded.exported_at, "
+                "remote_state = NULL, synced_at = NULL",  # a new issue hasn't been synced yet
                 (item_id, target, ref),
             )
 
@@ -195,11 +203,30 @@ class Store:
     def exports(self, meeting_id: int) -> list[dict]:
         """Export history for one meeting, oldest first."""
         return self._rows(
-            """SELECT e.item_id, a.owner, a.task, e.target, e.ref, e.exported_at
+            """SELECT e.item_id, a.owner, a.task, e.target, e.ref, e.exported_at, e.remote_state, e.synced_at
                FROM exports e JOIN action_items a ON a.id = e.item_id
                WHERE a.meeting_id = ? ORDER BY e.exported_at, e.item_id, e.target""",
             (meeting_id,),
         )
+
+    def ledger_rows(self, target: str, meeting_id: int | None = None) -> list[dict]:
+        """Ledger entries for one target with the item's current status, for syncing status back."""
+        sql = """SELECT e.item_id, e.ref, a.status, a.owner, a.task, a.meeting_id
+                 FROM exports e JOIN action_items a ON a.id = e.item_id WHERE e.target = ?"""
+        params: tuple = (target,)
+        if meeting_id is not None:
+            sql += " AND a.meeting_id = ?"
+            params += (meeting_id,)
+        return self._rows(sql + " ORDER BY a.meeting_id, e.item_id", params)
+
+    def record_remote_state(self, item_id: int, target: str, state: str) -> None:
+        """Save what the tracker said about this item's issue (e.g. 'In Progress', 'Done', 'not found')."""
+        with self.lock, self.db:
+            self.db.execute(
+                "UPDATE exports SET remote_state = ?, synced_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') "
+                "WHERE item_id = ? AND target = ?",
+                (state, item_id, target),
+            )
 
     def kpi(self, name: str) -> list[dict]:
         return self._rows(KPIS[name])

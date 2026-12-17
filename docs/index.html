@@ -49,7 +49,13 @@ th{color:var(--mut);font-weight:500}.ev{color:var(--mut);font-size:12px}.due{col
 <label>Meeting <input id="x-title" value="Weekly sync" size="14"></label><label>held on <input id="x-date" type="date" value="2026-10-26"></label>
 <button id="x-copy" disabled>Copy</button><button id="x-dl" disabled>Download</button><button id="x-mail" disabled>Open in email app</button></div>
 <pre id="x-out" style="background:#0b0e1a;border-radius:8px;padding:10px;max-height:280px;overflow:auto;white-space:pre-wrap;font:12px/1.45 ui-monospace,Menlo,monospace"></pre>
-<p class="muted">Same payloads as <code>GET /meetings/{id}/export?format=</code> and <code>meetingmind export</code>, which can also post them to Slack, Linear or Jira with <code>--send</code>. Due dates are resolved from phrases like “by Friday” relative to the meeting day. The email is always a draft you review and send yourself.</p></section>
+<p class="muted">Same payloads as <code>GET /meetings/{id}/export?format=</code> and <code>meetingmind export</code>, which can also post them to Slack, Linear or Jira with <code>--send</code>. Due dates are resolved from phrases like “by Friday” relative to the meeting day. The email is always a draft you review and send yourself.</p>
+<h2 style="margin-top:16px" id="sync">Sync back from Linear</h2>
+<p class="muted" style="margin-top:0">Pretend these items were sent to Linear as issues. Change their state on the Linear side, then pull it back: anything finished or canceled there gets closed here. Items you closed here but someone reopened in Linear are flagged, not silently reopened.</p>
+<table><thead><tr><th>Issue</th><th>Item</th><th>State in Linear</th><th>Here</th></tr></thead><tbody id="s-rows"></tbody></table>
+<div class="row"><button class="primary" id="s-pull">Pull status from Linear</button><label><input type="checkbox" id="s-reopen"> also reopen items Linear reopened</label><button id="s-reset">Reset</button></div>
+<pre id="s-out" style="background:#0b0e1a;border-radius:8px;padding:10px;white-space:pre-wrap;font:12px/1.45 ui-monospace,Menlo,monospace;min-height:2.5em"></pre>
+<p class="muted">Same rule as <code>meetingmind sync --db mm.db</code>, which reads the real state of each issue recorded in the export ledger from Linear (GraphQL) or Jira (bulk fetch) and only ever reads from them. CI checks this page and the Python package make the same decisions.</p></section>
 <section class="card" style="grid-column:1/-1" id="dashboard"><h2>4 · Team dashboard <span class="muted">· across meetings, fictional sample team</span></h2>
 <div class="row" style="margin:0 0 12px"><label>Team <select id="d-team"><option value="">All teams</option></select></label>
 <span class="muted">as of <b id="d-asof">–</b> · overdue = still open and past its due date, resolved from phrases like “by Friday” on the meeting day</span>
@@ -132,6 +138,7 @@ function run(){
   $("items").innerHTML=last.map(i=>`<tr><td><b>${esc(i.owner)}</b></td><td>${esc(i.task)}<div class="ev">“${esc(i.evidence)}”</div></td><td class="due">${i.due?esc(i.due):"—"}</td><td>${esc(i.speaker)} @ ${mmss(i.at)}</td></tr>`).join("")||'<tr><td colspan="4" class="muted">No action items found</td></tr>';
   lastUs=us;["x-copy","x-dl","x-mail"].forEach(id=>$(id).disabled=!us.length);localStorage.setItem("mm-tx",$("tx").value);
   if(window.__xReady)renderExport();
+  if(window.__sReady)renderSync();
 }
 $("run").onclick=run;$("sample").onclick=()=>{$("tx").value=SAMPLE;run()};$("clear").onclick=()=>{$("tx").value="";run()};
 // Live transcription (Web Speech API) for meetings you run.
@@ -272,4 +279,29 @@ $("x-dl").onclick=()=>{const f=$("x-fmt").value,[ext,type]=f==="csv"?["csv","tex
   const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([$("x-out").textContent],{type}));a.download=`action_items_${f}.${ext}`;a.click()};
 $("x-mail").onclick=()=>{if(xOut&&xOut.mailto)window.location.href=xOut.mailto};
 window.__xReady=true;renderExport();
+// ---- Sync back: same rule as plan_sync in meetingmind/sync.py (CI checks parity) ----
+const LINEAR_STATES=[["Todo","unstarted"],["In Progress","started"],["In Review","started"],["Done","completed"],["Canceled","canceled"],["(deleted)",null]];
+const LINEAR_DONE=["completed","canceled"];
+function planSync(rows,remote,reopen=false){return rows.map(r=>{const g=remote[r.ref];let change,state=g?g.state:null;
+  if(!g)change="missing";else if(g.done&&r.status==="open")change="close";else if(!g.done&&r.status==="done")change=reopen?"reopen":"differs";else change="same";
+  return{item_id:r.item_id,ref:r.ref,state,change}})}
+const SYNC_NOTE={close:"marked done here",reopen:"reopened here",differs:"done here but still open there (tick reopen to match)",same:"no change",missing:"not found (deleted, moved, or no access)"};
+let sItems=[],sKey="";
+function syncReset(){sItems=exportItems(lastUs,TEAM.as_of).map((i,k)=>({...i,ref:`ENG-${41+k}`,remote:0}));$("s-out").textContent="";renderSync()}
+function renderSync(){
+  const key=JSON.stringify(exportItems(lastUs,TEAM.as_of).map(i=>i.task));if(key!==sKey){sKey=key;sItems=exportItems(lastUs,TEAM.as_of).map((i,k)=>({...i,ref:`ENG-${41+k}`,remote:0}));$("s-out").textContent=""}
+  $("s-rows").innerHTML=sItems.map((i,k)=>`<tr><td><code>${i.ref}</code></td><td><b>${esc(i.owner)}</b> · ${esc(i.task)}</td><td><select data-k="${k}">${LINEAR_STATES.map((s,n)=>`<option value="${n}"${n===i.remote?" selected":""}>${s[0]}</option>`).join("")}</select></td>
+    <td class="${i.status==="done"?"":"due"}">${i.status==="done"?"✓ done":"open"} <button data-t="${k}" style="padding:2px 8px;font-size:12px">${i.status==="done"?"reopen":"close"}</button></td></tr>`).join("")||'<tr><td colspan="4" class="muted">Load the sample or analyze a transcript to get items.</td></tr>';
+  $("s-rows").querySelectorAll&&$("s-rows").querySelectorAll("select").forEach(el=>el.onchange=()=>{sItems[+el.dataset.k].remote=+el.value});
+  $("s-rows").querySelectorAll&&$("s-rows").querySelectorAll("button").forEach(el=>el.onclick=()=>{const i=sItems[+el.dataset.t];i.status=i.status==="done"?"open":"done";renderSync()});
+  $("s-pull").disabled=!sItems.length;
+}
+$("s-pull").onclick=()=>{const remote={};sItems.forEach(i=>{const [name,type]=LINEAR_STATES[i.remote];if(type)remote[i.ref]={state:name,done:LINEAR_DONE.includes(type)}});
+  const plan=planSync(sItems.map(i=>({item_id:i.id,ref:i.ref,status:i.status})),remote,$("s-reopen").checked),n={};
+  plan.forEach((p,k)=>{n[p.change]=(n[p.change]||0)+1;if(p.change==="close")sItems[k].status="done";if(p.change==="reopen")sItems[k].status="open"});
+  $("s-out").textContent=`$ meetingmind sync --db mm.db --target linear\nlinear: ${plan.length} issue(s)\n`+plan.filter(p=>p.change!=="same").map(p=>{const i=sItems.find(x=>x.ref===p.ref);
+    return`  ${p.ref.padEnd(10)} ${(p.state||"?").padEnd(12)} item #${p.item_id} ${i.owner}: ${i.task.slice(0,50)} -> ${SYNC_NOTE[p.change]}`}).join("\n")+(plan.some(p=>p.change!=="same")?"\n":"")+
+    `${n.close||0} item(s) marked done, ${n.reopen||0} reopened, ${n.differs||0} differ, ${n.missing||0} not found, ${n.same||0} unchanged`;renderSync()};
+$("s-reset").onclick=syncReset;
+window.__sReady=true;renderSync();
 </script></body></html>

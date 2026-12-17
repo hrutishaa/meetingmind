@@ -1,5 +1,6 @@
 """CLI: python -m meetingmind analyze transcript.txt [--llm] | eval [--llm] | dashboard (--db FILE | --sample)
-                         | export (transcript.txt | --db FILE --meeting ID) --format csv|slack|linear|jira|email [--send [--resend]]"""
+                         | export (transcript.txt | --db FILE --meeting ID) --format csv|slack|linear|jira|email [--send [--resend]]
+                         | sync --db FILE [--meeting ID] [--target linear|jira] [--dry-run] [--reopen]"""
 
 import argparse
 import json
@@ -159,6 +160,59 @@ def _export(args) -> int:
     return 0
 
 
+_SYNC_NOTE = {
+    "close": "marked done here",
+    "reopen": "reopened here",
+    "differs": "done here but still open there (--reopen to match)",
+    "same": "no change",
+    "missing": "not found (deleted, moved, or no access)",
+}
+
+
+def _sync(args) -> int:
+    from .export import ExportError
+    from .store import Store
+    from .sync import TARGETS, sync_target
+
+    if not Path(args.db).is_file():
+        print(f"no database at {args.db} (the API writes one when MEETINGMIND_DB is set)", file=sys.stderr)
+        return 2
+    store = Store(args.db)
+    if args.meeting is not None and store.get_meeting(args.meeting) is None:
+        print(f"no meeting {args.meeting} in {args.db}", file=sys.stderr)
+        return 2
+    targets = [args.target] if args.target else [t for t in TARGETS if store.ledger_rows(t, args.meeting)]
+    if not targets:
+        print("nothing to sync: no items have been sent to Linear or Jira yet (see meetingmind export --send)")
+        return 0
+    counts: dict[str, int] = {}
+    report = []
+    for target in targets:
+        try:
+            plan = sync_target(store, target, args.meeting, reopen=args.reopen, dry_run=args.dry_run)
+        except ExportError as exc:
+            print(f"sync from {target} failed: {exc}", file=sys.stderr)
+            return 1
+        for p in plan:
+            counts[p["change"]] = counts.get(p["change"], 0) + 1
+        report.append({"target": target, "items": plan})
+        if not args.json:
+            print(f"{target}: {len(plan)} issue(s)")
+            for p in plan:
+                if p["change"] == "same" and not args.verbose:
+                    continue
+                state = f"{p['state']:<12}" if p["state"] else f"{'?':<12}"
+                print(f"  {p['ref']:<10} {state} item #{p['item_id']} {p['owner']}: {p['task'][:50]} -> {_SYNC_NOTE[p['change']]}")
+    if args.json:
+        print(json.dumps({"dry_run": args.dry_run, "targets": report}, indent=2))
+    else:
+        closed = counts.get("close", 0)
+        verb = "would be marked" if args.dry_run else "marked"
+        print(f"{closed} item(s) {verb} done, {counts.get('reopen', 0)} reopened, {counts.get('differs', 0)} differ, "
+              f"{counts.get('missing', 0)} not found, {counts.get('same', 0)} unchanged")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="meetingmind")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -194,10 +248,18 @@ def main(argv: list[str] | None = None) -> int:
                    help="with --db: include items the export ledger says were already sent to this target")
     x.add_argument("--send", action="store_true",
                    help="post to Slack/Linear/Jira using MEETINGMIND_SLACK_WEBHOOK_URL, LINEAR_API_KEY or JIRA_* env vars")
+    y = sub.add_parser("sync", help="pull status back from Linear/Jira for items sent there, so done there is done here")
+    y.add_argument("--db", required=True, help="SQLite file written by the API (MEETINGMIND_DB)")
+    y.add_argument("--meeting", type=int, help="only this meeting (default: every meeting with sent items)")
+    y.add_argument("--target", choices=["linear", "jira"], help="default: every target in the export ledger")
+    y.add_argument("--dry-run", action="store_true", help="show what would change without writing anything")
+    y.add_argument("--reopen", action="store_true", help="also reopen items that are done here but open in the tracker")
+    y.add_argument("--verbose", "-v", action="store_true", help="also list issues with no change")
+    y.add_argument("--json", action="store_true")
     args = p.parse_args(argv)
     if args.cmd == "export" and bool(args.path) == bool(args.db):
         p.error("export needs a transcript path or --db FILE --meeting ID (not both)")
-    return {"analyze": _analyze, "eval": _eval, "dashboard": _dashboard, "export": _export}[args.cmd](args)
+    return {"analyze": _analyze, "eval": _eval, "dashboard": _dashboard, "export": _export, "sync": _sync}[args.cmd](args)
 
 
 if __name__ == "__main__":

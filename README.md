@@ -8,7 +8,7 @@ It's a note-taking tool for meetings you run: paste a transcript, upload WebVTT 
 
 ## Try it
 
-Open the [live demo](https://hrutishaa.github.io/meetingmind/), click **Load sample**, or press **🎙 Live transcribe** (Chrome/Edge) and talk. Under the action items, **Export & follow up** turns them into a follow-up email draft, a Slack message, a CSV, or Linear/Jira issues. Scroll down for the **team dashboard** across a sample team's meetings, and add your own transcript to it. Everything runs in your browser.
+Open the [live demo](https://hrutishaa.github.io/meetingmind/), click **Load sample**, or press **🎙 Live transcribe** (Chrome/Edge) and talk. Under the action items, **Export & follow up** turns them into a follow-up email draft, a Slack message, a CSV, or Linear/Jira issues, and **Sync back from Linear** shows what happens when someone finishes an issue there. Scroll down for the **team dashboard** across a sample team's meetings, and add your own transcript to it. Everything runs in your browser.
 
 ```bash
 pip install -e ".[dev]"
@@ -16,7 +16,8 @@ python -m meetingmind analyze samples/weekly_sync.txt   # JSON: stats + action i
 python -m meetingmind eval                              # precision/recall on 10 labeled meetings
 python -m meetingmind dashboard --sample                # cross-meeting KPIs for a sample team
 python -m meetingmind export samples/weekly_sync.txt --format email   # follow-up email draft
-python -m pytest -q                                     # 135 tests
+python -m meetingmind sync --db mm.db --dry-run         # what Linear/Jira say is done since you sent it
+python -m pytest -q                                     # 155 tests
 ```
 
 From the sample 75-second sync, it finds 5 action items across 3 owners, for example:
@@ -46,7 +47,7 @@ docker build -t meetingmind . && docker run -p 8000:8000 -v mm:/data meetingmind
 | `GET /meetings/{id}/stats` | Talk share, balance score, questions, interruptions, decisions. |
 | `PATCH /items/{id}` | Partial update: mark done, reassign the owner, fix the task or due date. Only listed fields can change. |
 | `GET /meetings/{id}/export?format=` | Action items as CSV, a Slack message, Linear or Jira issue payloads, or a follow-up email draft (see below). Add `&only_new=true` for Slack/Linear/Jira to leave out items already sent there. |
-| `GET /meetings/{id}/exports` | Export ledger: which items already reached Slack, Linear or Jira, with the issue key and time. |
+| `GET /meetings/{id}/exports` | Export ledger: which items already reached Slack, Linear or Jira, with the issue key and time, plus the Linear/Jira state seen at the last `meetingmind sync`. |
 | `GET /dashboard?team=&as_of=` | Cross-meeting team dashboard: follow-through, owner load, overdue items, meeting load, talk balance trend (see below). |
 | `GET /kpis`, `GET /kpis/{name}` | The named SQL KPIs (open items by owner, completion rate by team, and more). |
 
@@ -125,6 +126,17 @@ sent 5 item(s) to linear: ENG-41, ENG-42, ENG-43, ENG-44, ENG-45
 $ python -m meetingmind export --db mm.db --meeting 3 --format linear --linear-team-id $TEAM --send
 skipping 5 item(s) already sent to linear (ENG-41, ENG-42, ENG-43, ENG-44, ENG-45); use --resend to include them
 nothing new to send to linear
+```
+
+**Done in Linear or Jira means done here.** People close issues in the tracker, not in the meeting notes, so the team dashboard used to drift. `meetingmind sync --db mm.db` reads the current state of every issue in the export ledger (one GraphQL query per 50 Linear issues, one Jira bulk fetch per 100 keys; read-only, same env vars as `--send`) and closes items whose issue is finished or canceled. It goes by Linear's state type and Jira's status category, so custom names like "Shipped" or "Won't do" work without setup. If an item is done here but its issue was reopened, it's reported instead of silently reopened; `--reopen` makes MeetingMind follow the tracker. Issues that were deleted or moved show up as not found. `--dry-run` shows the changes first, `--meeting` and `--target` narrow it down, and the state from the last sync is kept on the ledger row.
+
+```text
+$ python -m meetingmind sync --db mm.db
+linear: 5 issue(s)
+  ENG-41     Done         item #1 Marcus: Rerun the cohort query with the fixed timezone -> marked done here
+  ENG-43     Canceled     item #3 Dana: Draft the FAQ for the support team -> marked done here
+  ENG-45     Todo         item #5 Priya: Book the room and send the invite -> done here but still open there (--reopen to match)
+2 item(s) marked done, 0 reopened, 1 differ, 0 not found, 2 unchanged
 ```
 
 ```text
@@ -227,4 +239,4 @@ Rules are free, instant, deterministic and easy to test, so they're the baseline
 The browser demo (`docs/index.html`) is a JavaScript port of the same logic. CI runs `scripts/demo_parity.js` to check that the demo and the Python package extract identical action items from the sample and produce an identical team dashboard for the sample team and identical export payloads in all five formats.
 
 ## Roadmap
-Done: M1 core, M2 API, M3 live streaming, M4 LLM mode with evals, M5 team dashboard, M6 integrations (v0.6.0), M7a export ledger so re-sending never duplicates issues (v0.7.0). Next: pull status back from Linear/Jira, and a weekly digest. See [ROADMAP.md](ROADMAP.md).
+Done: M1 core, M2 API, M3 live streaming, M4 LLM mode with evals, M5 team dashboard, M6 integrations (v0.6.0), M7a export ledger so re-sending never duplicates issues (v0.7.0), M7b status sync back from Linear/Jira (v0.8.0). Next: a weekly digest of open and overdue items per owner. See [CHANGELOG.md](CHANGELOG.md) for what changed in each version and [ROADMAP.md](ROADMAP.md) for the plan.
