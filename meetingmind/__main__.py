@@ -1,6 +1,8 @@
 """CLI: python -m meetingmind analyze transcript.txt [--llm] | eval [--llm] | dashboard (--db FILE | --sample)
                          | export (transcript.txt | --db FILE --meeting ID) --format csv|slack|linear|jira|email [--send [--resend]]
-                         | sync --db FILE [--meeting ID] [--target linear|jira] [--dry-run] [--reopen]"""
+                         | sync --db FILE [--meeting ID] [--target linear|jira] [--dry-run] [--reopen]
+                         | digest (--db FILE | --sample) [--as-of YYYY-MM-DD] [--team TEAM] [--owner OWNER]
+                           [--window-days N] [--format text|markdown|slack|email|json] [--to EMAIL] [--send] [--fail-on-overdue]"""
 
 import argparse
 import json
@@ -213,6 +215,48 @@ def _sync(args) -> int:
     return 0
 
 
+def _digest(args) -> int:
+    from .dashboard import SAMPLE_AS_OF, load_sample
+    from .digest import build_digest, render, render_slack, send_slack_digest, slack_webhook_from_env
+    from .export import ExportError
+    from .store import Store
+
+    if args.window_days < 0:
+        print("--window-days must be >= 0", file=sys.stderr)
+        return 2
+    if args.sample:
+        store, as_of = load_sample(), args.as_of or SAMPLE_AS_OF
+    else:
+        if not Path(args.db).is_file():
+            print(f"no database at {args.db} (the API writes one when MEETINGMIND_DB is set)", file=sys.stderr)
+            return 2
+        store, as_of = Store(args.db), args.as_of
+    digest = build_digest(store, as_of=as_of, team=args.team, owner=args.owner, window_days=args.window_days)
+    payload = render(args.format, digest, to=args.to)
+    if args.format == "json" or args.format == "slack":
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    elif args.format == "email":
+        print(f"To: {payload['to']}\nSubject: {payload['subject']}\n\n{payload['body']}", end="")
+    else:
+        print(payload)
+    if args.send:
+        url = slack_webhook_from_env()
+        if not url:
+            print("set MEETINGMIND_SLACK_WEBHOOK_URL to send the digest", file=sys.stderr)
+            return 2
+        try:
+            send_slack_digest(render_slack(digest), url)
+        except ExportError as exc:
+            print(f"send failed: {exc}", file=sys.stderr)
+            return 1
+        print(f"sent weekly digest to slack ({digest['summary']['open_items']} open, "
+              f"{digest['summary']['overdue']} overdue)", file=sys.stderr)
+    if args.fail_on_overdue and digest["summary"]["overdue"] > 0:
+        print(f"{digest['summary']['overdue']} overdue item(s)", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="meetingmind")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -256,10 +300,25 @@ def main(argv: list[str] | None = None) -> int:
     y.add_argument("--reopen", action="store_true", help="also reopen items that are done here but open in the tracker")
     y.add_argument("--verbose", "-v", action="store_true", help="also list issues with no change")
     y.add_argument("--json", action="store_true")
+    g = sub.add_parser("digest", help="weekly digest of open and overdue items per owner")
+    gsrc = g.add_mutually_exclusive_group(required=True)
+    gsrc.add_argument("--db", help="SQLite file written by the API (MEETINGMIND_DB)")
+    gsrc.add_argument("--sample", action="store_true", help="use the bundled fictional sample team")
+    g.add_argument("--as-of", type=date.fromisoformat, help="YYYY-MM-DD used for overdue/due-this-week (default today; sample default 2026-11-13)")
+    g.add_argument("--team", help="only this team")
+    g.add_argument("--owner", help="only this owner")
+    g.add_argument("--window-days", type=int, default=7, help="inclusive due-this-week window (default 7)")
+    g.add_argument("--format", choices=["text", "markdown", "slack", "email", "json"], default="text")
+    g.add_argument("--to", default="", help="recipients for the email draft (comma separated)")
+    g.add_argument("--send", action="store_true",
+                   help="post the Slack digest to MEETINGMIND_SLACK_WEBHOOK_URL")
+    g.add_argument("--fail-on-overdue", action="store_true",
+                   help="exit 1 if any open item is overdue (for cron / CI alerts)")
     args = p.parse_args(argv)
     if args.cmd == "export" and bool(args.path) == bool(args.db):
         p.error("export needs a transcript path or --db FILE --meeting ID (not both)")
-    return {"analyze": _analyze, "eval": _eval, "dashboard": _dashboard, "export": _export, "sync": _sync}[args.cmd](args)
+    return {"analyze": _analyze, "eval": _eval, "dashboard": _dashboard, "export": _export, "sync": _sync,
+            "digest": _digest}[args.cmd](args)
 
 
 if __name__ == "__main__":

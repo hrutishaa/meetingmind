@@ -3,6 +3,7 @@
 Run locally:   uvicorn meetingmind.api:app --reload   (docs at /docs)
 Docker:        docker build -t meetingmind . && docker run -p 8000:8000 meetingmind
 Dashboard:     GET /dashboard?team=&as_of= for cross-meeting KPIs (see dashboard.py)
+Digest:        GET /digest?as_of=&team=&owner=&window_days=&format= for a weekly owner digest (see digest.py)
 Export:        GET /meetings/{id}/export?format=csv|slack|linear|jira|email[&only_new=true] (see export.py)
                GET /meetings/{id}/exports   (export ledger: what was already sent where, and the
                                              Linear/Jira state seen by the last `meetingmind sync`)
@@ -22,6 +23,7 @@ from pydantic import BaseModel, Field, ValidationError
 from . import __version__
 from .analytics import analyze
 from .dashboard import build_dashboard
+from .digest import build_digest, render as render_digest
 from .export import decision_sentences, export
 from .store import KPIS, Store
 from .stream import DEFAULT_PAUSE_S, StreamError, StreamSession
@@ -191,6 +193,26 @@ def create_app(db_path: str | None = None) -> FastAPI:
         weekly talk-balance trend, per-meeting trend and the oldest overdue items.
         `as_of` (default today) decides what counts as overdue."""
         return build_dashboard(store, as_of=as_of, team=team)
+
+    @app.get("/digest")
+    def digest(
+        as_of: Optional[date] = None,
+        team: Optional[str] = None,
+        owner: Optional[str] = None,
+        window_days: int = Query(7, ge=0, description="Inclusive due-this-week window in days."),
+        format: Literal["json", "text", "markdown", "slack", "email"] = Query("json"),
+        to: str = Query("", max_length=320, description="Recipients for the email draft."),
+    ):
+        """Weekly digest of open items per owner: overdue, due this week, upcoming, unscheduled.
+        `as_of` (default today) decides the buckets. `format` defaults to JSON; text and markdown
+        are returned as plain text. Nothing is sent from the server."""
+        payload = render_digest(format, build_digest(store, as_of=as_of, team=team, owner=owner,
+                                                     window_days=window_days), to=to)
+        if format == "text":
+            return Response(payload, media_type="text/plain; charset=utf-8")
+        if format == "markdown":
+            return Response(payload, media_type="text/markdown; charset=utf-8")
+        return payload
 
     @app.websocket("/ws/live")
     async def live(ws: WebSocket, pause_s: float = DEFAULT_PAUSE_S) -> None:

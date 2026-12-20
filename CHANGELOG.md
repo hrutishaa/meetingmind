@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.0 (Dec 19, 2026)
+
+Weekly digest of open and overdue items per owner (M7c).
+
+- `meetingmind digest --db FILE` (or `--sample`) groups still-open items by owner into overdue, due this week, upcoming and unscheduled. `--as-of`, `--team`, `--owner`, `--window-days` (default 7). Each item carries Linear/Jira keys from the export ledger when it was sent there.
+- `--format text|markdown|slack|email|json`. `--send` posts the Slack payload to `MEETINGMIND_SLACK_WEBHOOK_URL` (exit 2 if unset). `--fail-on-overdue` exits 1 when anything is overdue, for cron or CI.
+- `GET /digest?as_of=&team=&owner=&window_days=&format=` returns the same digest; the server never sends it.
+- Live demo: "Weekly digest per owner" panel with a team filter, format switcher and copy button. CI checks the page matches `meetingmind digest --sample --format json` for all teams and each team.
+
 ## 0.8.0 (Dec 16, 2026)
 
 Status sync back from Linear and Jira (M7b).
