@@ -47,6 +47,7 @@ jobs:
           curl -sf 'localhost:8000/meetings/1/export?format=csv' | grep -q '^meeting,held_on,team,owner'
           curl -sf 'localhost:8000/meetings/1/export?format=email' | grep -q 'Follow-ups from Weekly sync'
           test "$(curl -sf localhost:8000/meetings/1/exports)" = "[]"
+          curl -sf 'localhost:8000/digest?as_of=2026-10-31' | grep -q '"open_items"'
       - name: Smoke test live streaming over WebSocket
         run: |
           pip install websockets

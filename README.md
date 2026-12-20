@@ -8,7 +8,7 @@ It's a note-taking tool for meetings you run: paste a transcript, upload WebVTT 
 
 ## Try it
 
-Open the [live demo](https://hrutishaa.github.io/meetingmind/), click **Load sample**, or press **🎙 Live transcribe** (Chrome/Edge) and talk. Under the action items, **Export & follow up** turns them into a follow-up email draft, a Slack message, a CSV, or Linear/Jira issues, and **Sync back from Linear** shows what happens when someone finishes an issue there. Scroll down for the **team dashboard** across a sample team's meetings, and add your own transcript to it. Everything runs in your browser.
+Open the [live demo](https://hrutishaa.github.io/meetingmind/), click **Load sample**, or press **🎙 Live transcribe** (Chrome/Edge) and talk. Under the action items, **Export & follow up** turns them into a follow-up email draft, a Slack message, a CSV, or Linear/Jira issues, and **Sync back from Linear** shows what happens when someone finishes an issue there. Scroll down for the **team dashboard** across a sample team's meetings, add your own transcript to it, and open the **weekly digest per owner**. Everything runs in your browser.
 
 ```bash
 pip install -e ".[dev]"
@@ -17,7 +17,8 @@ python -m meetingmind eval                              # precision/recall on 10
 python -m meetingmind dashboard --sample                # cross-meeting KPIs for a sample team
 python -m meetingmind export samples/weekly_sync.txt --format email   # follow-up email draft
 python -m meetingmind sync --db mm.db --dry-run         # what Linear/Jira say is done since you sent it
-python -m pytest -q                                     # 155 tests
+python -m meetingmind digest --sample                   # weekly digest of open and overdue items per owner
+python -m pytest -q                                     # 170 tests
 ```
 
 From the sample 75-second sync, it finds 5 action items across 3 owners, for example:
@@ -49,6 +50,7 @@ docker build -t meetingmind . && docker run -p 8000:8000 -v mm:/data meetingmind
 | `GET /meetings/{id}/export?format=` | Action items as CSV, a Slack message, Linear or Jira issue payloads, or a follow-up email draft (see below). Add `&only_new=true` for Slack/Linear/Jira to leave out items already sent there. |
 | `GET /meetings/{id}/exports` | Export ledger: which items already reached Slack, Linear or Jira, with the issue key and time, plus the Linear/Jira state seen at the last `meetingmind sync`. |
 | `GET /dashboard?team=&as_of=` | Cross-meeting team dashboard: follow-through, owner load, overdue items, meeting load, talk balance trend (see below). |
+| `GET /digest?as_of=&team=&owner=&window_days=&format=` | Weekly digest of open items per owner: overdue, due this week, upcoming, unscheduled. `format` is `json` (default), `text`, `markdown`, `slack` or `email`. |
 | `GET /kpis`, `GET /kpis/{name}` | The named SQL KPIs (open items by owner, completion rate by team, and more). |
 
 ```bash
@@ -139,6 +141,57 @@ linear: 5 issue(s)
 2 item(s) marked done, 0 reopened, 1 differ, 0 not found, 2 unchanged
 ```
 
+## Weekly digest (open and overdue items per owner)
+
+Once a week someone still has to chase what's late. `meetingmind digest`, `GET /digest`, and section 5 of the live demo group every still-open item by owner into **overdue**, **due this week** (today through `as_of + window_days`, default 7), **upcoming**, and **unscheduled**. Done items are left out. Items already sent to Linear or Jira show the issue key from the export ledger.
+
+```bash
+python -m meetingmind digest --sample                              # bundled fictional team, as of 2026-11-13
+python -m meetingmind digest --sample --team web --format markdown
+python -m meetingmind digest --db mm.db --owner Bo --format slack
+python -m meetingmind digest --db mm.db --format email --to team@example.com
+python -m meetingmind digest --db mm.db --fail-on-overdue          # exit 1 if anything is overdue
+MEETINGMIND_SLACK_WEBHOOK_URL=https://hooks.slack.com/... \
+  python -m meetingmind digest --db mm.db --send                   # post the Slack digest
+curl 'localhost:8000/digest?as_of=2026-11-13&format=markdown'
+```
+
+```text
+MeetingMind weekly digest as of 2026-11-13 · 7-day window · all teams
+5 owners · 10 open · 3 overdue · 2 due this week · 0 upcoming · 5 unscheduled
+
+Bo · 3 open · 2 overdue · 0 due this week · 0 upcoming · 1 unscheduled
+  Overdue:
+    Build the invoice table component (due 2026-11-06, 7d late, Sprint planning)
+    Finish the invoice table (due 2026-11-12, 1d late, Web standup)
+```
+
+Schedule it weekly with cron or GitHub Actions:
+
+```cron
+# Mondays 09:00: print the digest, fail the job if anything is overdue, post to Slack
+0 9 * * 1  MEETINGMIND_SLACK_WEBHOOK_URL=https://hooks.slack.com/... \
+  meetingmind digest --db /var/lib/meetingmind/mm.db --send --fail-on-overdue
+```
+
+```yaml
+# .github/workflows/digest.yml
+on:
+  schedule:
+    - cron: "0 9 * * 1"
+jobs:
+  digest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install .
+      - run: meetingmind digest --db mm.db --format markdown --send --fail-on-overdue
+        env:
+          MEETINGMIND_SLACK_WEBHOOK_URL: ${{ secrets.MEETINGMIND_SLACK_WEBHOOK_URL }}
+```
+
+`--send` is opt-in and exits 2 with a clear message if the webhook env var is unset. The email format is a draft (`to`, `subject`, `body`); you send it yourself. The demo page builds the same JSON digest in JavaScript, and CI checks it matches `meetingmind digest --sample --format json` for all teams and each team.
+
 ```text
 Subject: Follow-ups from Weekly sync (Mon Oct 26)
 
@@ -224,6 +277,7 @@ The misses are what rules can't do: pronouns and implicit volunteering ("I can t
 | `meetingmind/analytics.py` | Talk time and share per speaker, a balance score (1 − normalized Gini), questions, interruptions (overlapping turns), decisions. |
 | `meetingmind/store.py` | SQLite schema (meetings, utterances, action_items with `due_on`, the resolved due date, and the `exports` ledger) and named KPI queries: open items by owner, completion rate by team, average meeting length, talk share, items per meeting. |
 | `meetingmind/dashboard.py` | Cross-meeting dashboard: named SQL queries (summary, owner load, team meeting load, per-meeting trend, overdue), weekly talk-balance trend, text report, bundled sample team. |
+| `meetingmind/digest.py` | Weekly digest of open items per owner (overdue / due this week / upcoming / unscheduled), text, Markdown, Slack and email renderers, opt-in Slack send. |
 | `meetingmind/export.py` | Exporters (CSV, Slack Block Kit, Linear GraphQL, Jira bulk create, follow-up email draft) as pure functions, plus opt-in sending with credentials from env vars. |
 | `meetingmind/dues.py` | Resolves spoken due phrases to calendar dates relative to the meeting day; unknown phrases stay undated. |
 | `meetingmind/api.py` | FastAPI app: create meetings, list and update action items, read KPIs; OpenAPI docs at `/docs`; `/ws/live` WebSocket. |
@@ -236,7 +290,7 @@ The misses are what rules can't do: pronouns and implicit volunteering ("I can t
 Rules are free, instant, deterministic and easy to test, so they're the baseline and the fallback. The LLM path adds recall on messy speech, but model output is checked against the transcript before anyone sees it, which catches hallucinated tasks and owners.
 
 ### Demo parity
-The browser demo (`docs/index.html`) is a JavaScript port of the same logic. CI runs `scripts/demo_parity.js` to check that the demo and the Python package extract identical action items from the sample and produce an identical team dashboard for the sample team and identical export payloads in all five formats.
+The browser demo (`docs/index.html`) is a JavaScript port of the same logic. CI runs `scripts/demo_parity.js` to check that the demo and the Python package extract identical action items from the sample, produce an identical team dashboard and weekly digest for the sample team, and identical export payloads in all five formats.
 
 ## Roadmap
-Done: M1 core, M2 API, M3 live streaming, M4 LLM mode with evals, M5 team dashboard, M6 integrations (v0.6.0), M7a export ledger so re-sending never duplicates issues (v0.7.0), M7b status sync back from Linear/Jira (v0.8.0). Next: a weekly digest of open and overdue items per owner. See [CHANGELOG.md](CHANGELOG.md) for what changed in each version and [ROADMAP.md](ROADMAP.md) for the plan.
+Done: M1 core, M2 API, M3 live streaming, M4 LLM mode with evals, M5 team dashboard, M6 integrations (v0.6.0), M7a export ledger so re-sending never duplicates issues (v0.7.0), M7b status sync back from Linear/Jira (v0.8.0), M7c weekly digest of open and overdue items per owner (v0.9.0). See [CHANGELOG.md](CHANGELOG.md) for what changed in each version and [ROADMAP.md](ROADMAP.md) for the plan.
