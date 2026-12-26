@@ -23,6 +23,9 @@ th{color:var(--mut);font-weight:500}.ev{color:var(--mut);font-size:12px}.due{col
 .stack{display:flex;height:10px;border-radius:5px;overflow:hidden;background:#0b0e1a}.stack i{display:block;height:100%}
 .late{color:#ff6b81}.late-bg{background:#ff6b81}.soon-bg{background:var(--warn)}.acc-bg{background:var(--acc)}
 .sw{display:inline-block;width:10px;height:10px;border-radius:2px;margin:0 4px 0 10px;vertical-align:middle}
+.chip,.pill{padding:4px 10px;font-size:13px}.pill.on{background:var(--acc);color:#0f1220;border-color:var(--acc);font-weight:600}
+#s-hits mark{background:#7c9cff55;color:inherit;padding:0 2px;border-radius:3px}
+.hit{padding:10px 0;border-bottom:1px solid #262c4a}.hit small{color:var(--mut)}
 #live{display:none}.rec{color:#ff6b81;font-weight:600}footer{max-width:1100px;margin:auto;padding:0 20px 30px;color:var(--mut);font-size:13px}a{color:var(--acc)}
 </style></head><body>
 <header><h1>Meeting<span>Mind</span></h1>
@@ -70,7 +73,16 @@ th{color:var(--mut);font-weight:500}.ev{color:var(--mut);font-size:12px}.due{col
 <h2 style="margin-top:16px">Talk balance trend (weekly)</h2><table class="bars" id="d-weekly"></table></div>
 </div>
 <h2 style="margin-top:16px">Overdue</h2><table id="d-overdue"></table>
-<p class="muted">Same KPIs as <code>GET /dashboard</code> and <code>meetingmind dashboard --sample</code>, which run them as SQL over SQLite; CI checks this page and the Python package agree on the sample.</p></section>
+<p class="muted">Same KPIs as <code>GET /dashboard</code> and <code>meetingmind dashboard --sample</code>, which run them as SQL over SQLite; CI checks this page and the Python package agree on the sample.</p>
+<h2 style="margin-top:20px" id="search">Search across meetings</h2>
+<p class="muted" style="margin-top:0">Find a phrase in any stored utterance, action item, or decision — including meetings you add above. The Python package runs the same filters as SQLite FTS5 (<code>meetingmind search</code>, <code>GET /search</code>).</p>
+<div class="row" style="margin-top:0"><input id="s-q" type="search" placeholder="e.g. weekly export, invoice table, we decided" style="flex:1;min-width:0" autocomplete="off">
+<label>Team <select id="s-team"><option value="">All teams</option></select></label></div>
+<div class="row" id="s-kinds"><button type="button" class="pill on" data-kind="all">All</button><button type="button" class="pill" data-kind="items">Action items</button>
+<button type="button" class="pill" data-kind="decisions">Decisions</button><button type="button" class="pill" data-kind="utterances">Utterances</button></div>
+<div class="row" id="s-chips"><button type="button" class="chip" data-q="weekly export">weekly export</button><button type="button" class="chip" data-q="invoice table">invoice table</button>
+<button type="button" class="chip" data-q="we decided">we decided</button><button type="button" class="chip" data-q="retry">retry</button></div>
+<div id="s-hits"></div></section>
 </main>
 <footer>Demo of <a href="https://github.com/hrutishaa/meetingmind">hrutishaa/meetingmind</a>. The browser logic mirrors the tested Python package (<code>meetingmind/</code>), which also stores meetings in SQLite and serves the cross-meeting dashboard at <code>GET /dashboard</code>.</footer>
 <script>
@@ -223,8 +235,99 @@ function renderDash(){
 [...new Set(TEAM.meetings.map(m=>m.team))].forEach(t=>{const o=document.createElement("option");o.value=o.textContent=t;$("d-team").appendChild&&$("d-team").appendChild(o)});
 $("d-team").onchange=renderDash;
 $("d-add").onclick=()=>{if(!parse($("tx").value).length)return;extra.push({title:`Your meeting ${extra.length+1}`,held_on:TEAM.as_of,team:"mine",transcript:$("tx").value,done:[]});
-  if(![...$("d-team").options].some(o=>o.value==="mine")){const o=document.createElement("option");o.value=o.textContent="mine";$("d-team").appendChild(o)}renderDash()};
+  if(![...$("d-team").options].some(o=>o.value==="mine")){const o=document.createElement("option");o.value=o.textContent="mine";$("d-team").appendChild(o)}
+  if($("s-team")&&![...$("s-team").options].some(o=>o.value==="mine")){const o=document.createElement("option");o.value=o.textContent="mine";$("s-team").appendChild&&$("s-team").appendChild(o)}
+  renderDash();if(window.__sSearch)renderSearch()};
 renderDash();
+// ---- Cross-meeting search: same filters as meetingmind/search.py (CI checks parity on the sample) ----
+const STOP=new Set(["a","an","the","what","did","do","does","we","our","about","of","to","in","on","for","is","are","was","were","be","been","any","all","mention","mentions","mentioned","please","me","my"]);
+const OPS=new Set(["and","or","not","near"]);
+const tokens=q=>((q||"").match(/[\p{L}\p{N}]+/gu)||[]).map(t=>t.toLowerCase());
+function ftsQuery(q){
+  if(!q||!String(q).trim())return null;
+  const phrases=[]; const rest=String(q).replace(/"([^"]*)"/g,(_,inner)=>{const p=tokens(inner).join(" ");if(p)phrases.push(p.split(" "));return " "}).replace(/"/g," ");
+  const words=tokens(rest).filter(t=>!OPS.has(t)), content=words.filter(t=>!STOP.has(t)), use=content.length?content:words;
+  const parts=[...phrases,...use.map(t=>[t])];
+  return parts.length?parts:null;
+}
+function isDecision(text){const low=(text||"").toLowerCase();return DEC.some(w=>low.includes(w))}
+function docTokens(text){return tokens(text)}
+function matches(text, parts){
+  const ts=docTokens(text);
+  return parts.every(p=>{if(p.length===1)return ts.includes(p[0]);
+    for(let i=0;i<=ts.length-p.length;i++){if(p.every((w,k)=>ts[i+k]===w))return true}return false});
+}
+function bm25(docs, parts){
+  const N=docs.length||1, df={}, lens=docs.map(d=>d._toks.length), avg=lens.reduce((a,b)=>a+b,0)/N||1, k1=1.2, b=0.75;
+  const terms=[...new Set(parts.flat())];
+  docs.forEach(d=>{const seen=new Set(d._toks);terms.forEach(t=>{if(seen.has(t))df[t]=(df[t]||0)+1})});
+  return docs.map((d,i)=>{
+    let s=0; const tf={}; d._toks.forEach(t=>tf[t]=(tf[t]||0)+1);
+    terms.forEach(t=>{const f=tf[t]||0;if(!f)return;const n=df[t]||0;let idf=Math.log((N-n+0.5)/(n+0.5));if(idf<0)idf=1e-6;
+      s+=idf*(f*(k1+1))/(f+k1*(1-b+b*lens[i]/avg))});
+    return s;
+  });
+}
+function markHtml(text, parts){
+  const set=new Set(parts.flat()); let out="", last=0; const re=/[\p{L}\p{N}]+/gu; let m;
+  while((m=re.exec(text))){out+=esc(text.slice(last,m.index));const w=m[0];
+    out+=set.has(w.toLowerCase())?`<mark>${esc(w)}</mark>`:esc(w);last=m.index+w.length}
+  return out+esc(text.slice(last));
+}
+function searchCorpus(meetingsIn){
+  const utts=[], items=[]; let uid=0, iid=0;
+  meetingsIn.forEach((m,mi)=>{const us=parse(m.transcript), its=actions(us), mid=mi+1;
+    us.forEach(u=>{uid++;utts.push({id:uid,meeting_id:mid,meeting_title:m.title,held_on:m.held_on,team:m.team,speaker:u.speaker,text:u.text,start_s:u.start,end_s:u.end,_toks:docTokens(u.text)})});
+    its.forEach((it,k)=>{iid++;const body=it.task+" "+it.evidence;
+      items.push({id:iid,meeting_id:mid,meeting_title:m.title,held_on:m.held_on,team:m.team,owner:it.owner,task:it.task,due:it.due,due_on:resolveDue(it.due,m.held_on),evidence:it.evidence,status:(m.done||[]).includes(k)?"done":"open",_toks:docTokens(body),_body:body})})});
+  return {utts, items};
+}
+function searchMeetings(query, opt={}){
+  const kind=opt.kind||"all", speaker=(opt.speaker||"").trim().toLowerCase()||null, team=opt.team||null;
+  const since=opt.since||null, until=opt.until||null, status=opt.status||null, limit=Math.min(100,Math.max(1,opt.limit||20));
+  const parts=ftsQuery(query), empty={query, total:0, hits:[]};
+  if(!parts)return empty;
+  const {utts, items}=searchCorpus(opt.meetings||TEAM.meetings.concat(extra));
+  const inScope=r=>(!team||r.team===team)&&(!since||r.held_on>=since)&&(!until||r.held_on<=until);
+  const hits=[];
+  if(kind==="all"||kind==="utterances"||kind==="decisions"){
+    const scores=bm25(utts, parts);
+    utts.forEach((u,i)=>{
+      if(!matches(u.text, parts)||!inScope(u)||(speaker&&u.speaker.toLowerCase()!==speaker))return;
+      const dec=isDecision(u.text);
+      if(kind==="decisions"&&!dec)return;
+      hits.push({kind:kind==="utterances"?"utterance":(kind==="decisions"||(kind==="all"&&dec))?"decision":"utterance",meeting_id:u.meeting_id,meeting_title:u.meeting_title,held_on:u.held_on,team:u.team,
+        speaker:u.speaker,text:u.text,snippet:markHtml(u.text, parts),score:+scores[i].toFixed(6),start_s:u.start_s,end_s:u.end_s,_rowid:u.id});
+    });
+  }
+  if(kind==="all"||kind==="items"){
+    const scores=bm25(items, parts);
+    items.forEach((a,i)=>{
+      if(!matches(a._body, parts)||!inScope(a)||(speaker&&a.owner.toLowerCase()!==speaker)||(status&&a.status!==status))return;
+      hits.push({kind:"item",meeting_id:a.meeting_id,meeting_title:a.meeting_title,held_on:a.held_on,team:a.team,speaker:a.owner,owner:a.owner,
+        text:a.task,snippet:markHtml(a._body, parts),score:+scores[i].toFixed(6),item_id:a.id,due:a.due,due_on:a.due_on,status:a.status,_rowid:a.id});
+    });
+  }
+  hits.sort((a,b)=>b.score-a.score|| (a.held_on<b.held_on?1:a.held_on>b.held_on?-1:0) || a._rowid-b._rowid || (a.kind<b.kind?-1:a.kind>b.kind?1:0));
+  hits.forEach(h=>delete h._rowid);
+  return {query, total:hits.length, hits:hits.slice(0,limit)};
+}
+let sKind="all";
+function renderSearch(){
+  const q=($("s-q")&&$("s-q").value)||"", team=($("s-team")&&$("s-team").value)||null;
+  const box=$("s-hits"); if(!box)return;
+  if(!q.trim()){box.innerHTML='<p class="muted">Type a query or pick an example. Results update as you type.</p>';return}
+  const r=searchMeetings(q,{kind:sKind, team, meetings:TEAM.meetings.concat(extra)});
+  box.innerHTML=r.hits.length?`<p class="muted">${r.total} hit${r.total===1?"":"s"}</p>`+r.hits.map(h=>
+    `<div class="hit"><small>${esc(h.meeting_title)} · ${esc(h.held_on)} · ${esc(h.team)} · ${esc(h.kind)}</small><div><b>${esc(h.speaker)}</b> ${h.snippet}</div></div>`
+  ).join(""):'<p class="muted">No matches.</p>';
+}
+[...new Set(TEAM.meetings.map(m=>m.team))].forEach(t=>{if(!$("s-team"))return;const o=document.createElement("option");o.value=o.textContent=t;$("s-team").appendChild&&$("s-team").appendChild(o)});
+if($("s-q")){$("s-q").oninput=renderSearch;$("s-team").onchange=renderSearch;
+  $("s-kinds").onclick=e=>{const b=e.target.closest&&e.target.closest("[data-kind]");if(!b)return;sKind=b.dataset.kind;
+    [...$("s-kinds").querySelectorAll(".pill")].forEach(p=>p.classList.toggle("on",p===b));renderSearch()};
+  $("s-chips").onclick=e=>{const b=e.target.closest&&e.target.closest("[data-q]");if(!b)return;$("s-q").value=b.dataset.q;renderSearch()};
+  window.__sSearch=true;renderSearch()}
 // ---- Export: same payloads as meetingmind/export.py (CI checks parity on the sample for every format) ----
 const XD=["Mon","Tue","Wed","Thu","Fri","Sat","Sun"],XM=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
 const niceDate=s=>{if(!s)return"";const d=dU(s);return`${XD[wd(d)]} ${XM[d.getUTCMonth()]} ${d.getUTCDate()}`};

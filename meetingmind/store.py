@@ -36,6 +36,32 @@ CREATE INDEX IF NOT EXISTS ix_utt_meeting ON utterances(meeting_id);
 CREATE INDEX IF NOT EXISTS ix_items_owner ON action_items(owner, status);
 """
 
+# FTS5 indexes kept in sync by triggers. Created in _migrate() so older databases get them too.
+FTS_SCHEMA = """
+CREATE VIRTUAL TABLE IF NOT EXISTS utterances_fts USING fts5(text, tokenize = 'unicode61');
+CREATE VIRTUAL TABLE IF NOT EXISTS action_items_fts USING fts5(body, tokenize = 'unicode61');
+CREATE TRIGGER IF NOT EXISTS utterances_fts_ai AFTER INSERT ON utterances BEGIN
+  INSERT INTO utterances_fts(rowid, text) VALUES (new.id, new.text);
+END;
+CREATE TRIGGER IF NOT EXISTS utterances_fts_ad AFTER DELETE ON utterances BEGIN
+  DELETE FROM utterances_fts WHERE rowid = old.id;
+END;
+CREATE TRIGGER IF NOT EXISTS utterances_fts_au AFTER UPDATE ON utterances BEGIN
+  DELETE FROM utterances_fts WHERE rowid = old.id;
+  INSERT INTO utterances_fts(rowid, text) VALUES (new.id, new.text);
+END;
+CREATE TRIGGER IF NOT EXISTS action_items_fts_ai AFTER INSERT ON action_items BEGIN
+  INSERT INTO action_items_fts(rowid, body) VALUES (new.id, new.task || ' ' || new.evidence);
+END;
+CREATE TRIGGER IF NOT EXISTS action_items_fts_ad AFTER DELETE ON action_items BEGIN
+  DELETE FROM action_items_fts WHERE rowid = old.id;
+END;
+CREATE TRIGGER IF NOT EXISTS action_items_fts_au AFTER UPDATE ON action_items BEGIN
+  DELETE FROM action_items_fts WHERE rowid = old.id;
+  INSERT INTO action_items_fts(rowid, body) VALUES (new.id, new.task || ' ' || new.evidence);
+END;
+"""
+
 # Named KPI queries so dashboards and tests share one definition.
 KPIS = {
     "talk_share_by_speaker": """
@@ -75,7 +101,8 @@ class Store:
 
     def _migrate(self) -> None:
         """Upgrade older databases in place: v0.5.0 added action_items.due_on (resolved calendar
-        date), v0.8.0 added exports.remote_state/synced_at (what Linear or Jira said at the last sync)."""
+        date), v0.8.0 added exports.remote_state/synced_at (what Linear or Jira said at the last sync),
+        and FTS5 search indexes for utterances and action items (backfilled from existing rows)."""
         cols = {r["name"] for r in self.db.execute("PRAGMA table_info(action_items)")}
         ecols = {r["name"] for r in self.db.execute("PRAGMA table_info(exports)")}
         with self.lock, self.db:
@@ -92,6 +119,25 @@ class Store:
                 "UPDATE action_items SET due_on = ? WHERE id = ?",
                 [(_iso(resolve_due(r["due"], r["held_on"])), r["id"]) for r in rows],
             )
+        self._ensure_fts()
+
+    def _ensure_fts(self) -> None:
+        """Create FTS5 tables + triggers if missing, then backfill when the index is behind the source tables."""
+        with self.lock:
+            self.db.executescript(FTS_SCHEMA)
+            n_utt = self.db.execute("SELECT COUNT(*) FROM utterances").fetchone()[0]
+            n_ufts = self.db.execute("SELECT COUNT(*) FROM utterances_fts").fetchone()[0]
+            if n_utt != n_ufts:
+                self.db.execute("DELETE FROM utterances_fts")
+                self.db.execute("INSERT INTO utterances_fts(rowid, text) SELECT id, text FROM utterances")
+            n_items = self.db.execute("SELECT COUNT(*) FROM action_items").fetchone()[0]
+            n_ifts = self.db.execute("SELECT COUNT(*) FROM action_items_fts").fetchone()[0]
+            if n_items != n_ifts:
+                self.db.execute("DELETE FROM action_items_fts")
+                self.db.execute(
+                    "INSERT INTO action_items_fts(rowid, body) SELECT id, task || ' ' || evidence FROM action_items"
+                )
+            self.db.commit()
 
     def save_meeting(self, title: str, held_on: str, utterances: list[Utterance], team: str = "default") -> int:
         with self.lock, self.db:

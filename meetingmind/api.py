@@ -6,6 +6,7 @@ Dashboard:     GET /dashboard?team=&as_of= for cross-meeting KPIs (see dashboard
 Export:        GET /meetings/{id}/export?format=csv|slack|linear|jira|email[&only_new=true] (see export.py)
                GET /meetings/{id}/exports   (export ledger: what was already sent where, and the
                                              Linear/Jira state seen by the last `meetingmind sync`)
+Search:        GET /search?q=&kind=&speaker=&team=&since=&until=&status=&limit= (see search.py)
 Live:          WebSocket /ws/live streams transcript chunks in and action items out (see stream.py)
 """
 
@@ -23,6 +24,7 @@ from . import __version__
 from .analytics import analyze
 from .dashboard import build_dashboard
 from .export import decision_sentences, export
+from .search import search
 from .store import KPIS, Store
 from .stream import DEFAULT_PAUSE_S, StreamError, StreamSession
 from .transcript import parse_transcript
@@ -184,6 +186,27 @@ def create_app(db_path: str | None = None) -> FastAPI:
         if name not in KPIS:
             raise HTTPException(404, f"unknown KPI '{name}'; see GET /kpis")
         return store.kpi(name)
+
+    @app.get("/search")
+    def search_meetings(
+        q: str = Query(..., min_length=1, description="Words to find across utterances, action items, and decisions."),
+        kind: Literal["all", "utterances", "items", "decisions"] = Query("all"),
+        speaker: Optional[str] = Query(None, max_length=80),
+        team: Optional[str] = Query(None, max_length=80),
+        since: Optional[date] = None,
+        until: Optional[date] = None,
+        status: Optional[Literal["open", "done"]] = Query(None),
+        limit: int = Query(20, ge=1, le=100),
+    ) -> dict:
+        """Cross-meeting full-text search ranked by FTS5 BM25. Empty or whitespace-only `q` is rejected."""
+        if not q.strip():
+            raise HTTPException(422, "q must be a non-empty search query")
+        return search(
+            store, q, kind=kind, speaker=speaker, team=team,
+            since=since.isoformat() if since else None,
+            until=until.isoformat() if until else None,
+            status=status, limit=limit,
+        )
 
     @app.get("/dashboard")
     def dashboard(team: Optional[str] = None, as_of: Optional[date] = None) -> dict:
