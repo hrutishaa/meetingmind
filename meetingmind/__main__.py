@@ -1,6 +1,7 @@
 """CLI: python -m meetingmind analyze transcript.txt [--llm] | eval [--llm] | dashboard (--db FILE | --sample)
                          | export (transcript.txt | --db FILE --meeting ID) --format csv|slack|linear|jira|email [--send [--resend]]
-                         | sync --db FILE [--meeting ID] [--target linear|jira] [--dry-run] [--reopen]"""
+                         | sync --db FILE [--meeting ID] [--target linear|jira] [--dry-run] [--reopen]
+                         | search QUERY (--db FILE | --sample) [--kind all|utterances|items|decisions] [--json]"""
 
 import argparse
 import json
@@ -213,6 +214,32 @@ def _sync(args) -> int:
     return 0
 
 
+def _search(args) -> int:
+    from .dashboard import load_sample
+    from .search import render_text, search
+    from .store import Store
+
+    if args.sample:
+        store = load_sample()
+    else:
+        if not Path(args.db).is_file():
+            print(f"no database at {args.db} (the API writes one when MEETINGMIND_DB is set)", file=sys.stderr)
+            return 2
+        store = Store(args.db)
+    try:
+        result = search(
+            store, args.query, kind=args.kind, speaker=args.speaker, team=args.team,
+            since=args.since.isoformat() if args.since else None,
+            until=args.until.isoformat() if args.until else None,
+            status=args.status, limit=args.limit,
+        )
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    print(json.dumps(result, indent=2, ensure_ascii=False) if args.json else render_text(result))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="meetingmind")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -256,10 +283,24 @@ def main(argv: list[str] | None = None) -> int:
     y.add_argument("--reopen", action="store_true", help="also reopen items that are done here but open in the tracker")
     y.add_argument("--verbose", "-v", action="store_true", help="also list issues with no change")
     y.add_argument("--json", action="store_true")
+    s = sub.add_parser("search", help="full-text search across stored meetings: utterances, action items, decisions")
+    s.add_argument("query", help="words to find; punctuation and FTS operators are treated as text")
+    src_s = s.add_mutually_exclusive_group(required=True)
+    src_s.add_argument("--db", help="SQLite file written by the API (MEETINGMIND_DB)")
+    src_s.add_argument("--sample", action="store_true", help="use the bundled fictional sample team")
+    s.add_argument("--kind", choices=["all", "utterances", "items", "decisions"], default="all")
+    s.add_argument("--speaker", help="speaker (utterances/decisions) or owner (action items), case-insensitive")
+    s.add_argument("--team", help="only this team")
+    s.add_argument("--since", type=date.fromisoformat, help="YYYY-MM-DD inclusive")
+    s.add_argument("--until", type=date.fromisoformat, help="YYYY-MM-DD inclusive")
+    s.add_argument("--status", choices=["open", "done"], help="only action items with this status")
+    s.add_argument("--limit", type=int, default=20, help="max hits (1..100, default 20)")
+    s.add_argument("--json", action="store_true")
     args = p.parse_args(argv)
     if args.cmd == "export" and bool(args.path) == bool(args.db):
         p.error("export needs a transcript path or --db FILE --meeting ID (not both)")
-    return {"analyze": _analyze, "eval": _eval, "dashboard": _dashboard, "export": _export, "sync": _sync}[args.cmd](args)
+    return {"analyze": _analyze, "eval": _eval, "dashboard": _dashboard, "export": _export, "sync": _sync,
+            "search": _search}[args.cmd](args)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 // Runs the browser demo's logic on the sample and checks it matches the Python package:
-// action items for samples/weekly_sync.txt, the team dashboard for the bundled sample team, and every
-// export format (CSV, Slack, Linear, Jira, follow-up email) for the sample meeting, and the sync-back rule.
+// action items for samples/weekly_sync.txt, the team dashboard for the bundled sample team, every
+// export format (CSV, Slack, Linear, Jira, follow-up email) for the sample meeting, the sync-back rule,
+// and cross-meeting search on the sample team.
 // Usage: python -m meetingmind analyze samples/weekly_sync.txt > py.json && node scripts/demo_parity.js py.json
 const fs = require("fs");
 const html = fs.readFileSync(__dirname + "/../docs/index.html", "utf8");
@@ -12,7 +13,7 @@ global.document = {
   getElementById: id => els[id] || (els[id] = { value: "", textContent: "", innerHTML: "", style: {} }),
   createElement: () => ({}),
 };
-eval(js + "\nglobal.__items = actions(parse(SAMPLE));\nglobal.__dash = (t) => dashboard(TEAM.as_of, t, TEAM.meetings);\nglobal.__TEAM = TEAM;\nglobal.__planSync = planSync;\nglobal.__export = (f, m, held, opt) => { const us = parse(SAMPLE); return exportAs(f, m, exportItems(us, held), decisions(us), opt); };");
+eval(js + "\nglobal.__items = actions(parse(SAMPLE));\nglobal.__dash = (t) => dashboard(TEAM.as_of, t, TEAM.meetings);\nglobal.__TEAM = TEAM;\nglobal.__planSync = planSync;\nglobal.__export = (f, m, held, opt) => { const us = parse(SAMPLE); return exportAs(f, m, exportItems(us, held), decisions(us), opt); };\nglobal.__search = (q, opt) => searchMeetings(q, Object.assign({ meetings: TEAM.meetings }, opt || {}));");
 const py = JSON.parse(fs.readFileSync(process.argv[2], "utf8")).action_items;
 const pick = a => a.map(i => [i.owner, i.task, i.due]);
 const ok = JSON.stringify(pick(global.__items)) === JSON.stringify(pick(py));
@@ -61,4 +62,30 @@ for (const reopen of [false, true]) {
   console.log(same ? `sync parity OK (reopen=${reopen}: ${JSON.parse(got).map(p => p.change).join(", ")})` : `SYNC MISMATCH (reopen=${reopen})\n${got}\n${want}`);
   syncOk = syncOk && same;
 }
-process.exit(ok && dashOk && exportOk && syncOk ? 0 : 1);
+// Search: the demo's in-browser index vs. `meetingmind search --sample --json` (SQLite FTS5).
+const pickHit = h => [h.kind, h.meeting_id, h.meeting_title, h.held_on, h.team, h.speaker, h.text, h.item_id || null, h.status || null];
+let searchOk = true;
+const searchCases = [
+  ["weekly export", {}],
+  ["invoice table", { kind: "items" }],
+  ["we decided", { kind: "decisions" }],
+  ["retry", { kind: "items", status: "done" }],
+  ["export", { speaker: "Dana" }],
+  ["export", { team: "web" }],
+  ["export", { since: "2026-11-05" }],
+  ["invoice", { kind: "items", team: "web" }],
+  ['foo:bar "unclosed AND', {}],
+];
+for (const [q, opt] of searchCases) {
+  const args = ["-m", "meetingmind", "search", q, "--sample", "--json",
+    ...(opt.kind ? ["--kind", opt.kind] : []), ...(opt.speaker ? ["--speaker", opt.speaker] : []),
+    ...(opt.team ? ["--team", opt.team] : []), ...(opt.since ? ["--since", opt.since] : []),
+    ...(opt.status ? ["--status", opt.status] : [])];
+  const want = JSON.parse(execFileSync(python, args, { cwd: __dirname + "/..", encoding: "utf8" }));
+  const got = global.__search(q, opt);
+  const same = JSON.stringify(want.hits.map(pickHit)) === JSON.stringify(got.hits.map(pickHit));
+  const label = [q, opt.kind, opt.speaker, opt.team, opt.since, opt.status].filter(Boolean).join(" · ");
+  console.log(same ? `search parity OK (${label}: ${want.total} hits)` : `SEARCH MISMATCH (${label})\n${JSON.stringify(got.hits.map(pickHit))}\n${JSON.stringify(want.hits.map(pickHit))}`);
+  searchOk = searchOk && same;
+}
+process.exit(ok && dashOk && exportOk && syncOk && searchOk ? 0 : 1);
