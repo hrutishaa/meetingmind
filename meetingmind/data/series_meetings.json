@@ -1,0 +1,39 @@
+{
+ "about": "Fictional recurring series used by `meetingmind carryover --sample` and the live demo. Items listed under done (by index in each meeting's extracted action items) are marked done.",
+ "series": "weekly-product-sync",
+ "title": "Weekly product sync",
+ "meetings": [
+  {
+   "title": "Weekly product sync",
+   "held_on": "2026-11-16",
+   "team": "product",
+   "series": "weekly-product-sync",
+   "transcript": "[00:00:00] Priya: Morning. Let's start the weekly product sync.\n[00:00:08] Dana: I'll finish the onboarding checklist by Friday.\n[00:00:16] Marcus: I'll add the retry dashboard by Wednesday.\n[00:00:24] Dana: I'll send the customer the checklist draft tomorrow.\n[00:00:32] Priya: We decided to ship the checklist before the demo.\n[00:00:40] Priya: Thanks all.\n",
+   "done": [1]
+  },
+  {
+   "title": "Weekly product sync",
+   "held_on": "2026-11-23",
+   "team": "product",
+   "series": "weekly-product-sync",
+   "transcript": "[00:00:00] Priya: Weekly product sync. Where are we?\n[00:00:07] Dana: The checklist is still open. I'll finish the onboarding checklist this week.\n[00:00:16] Marcus: The retry dashboard is done.\n[00:00:22] Priya: I'll book the customer demo by Friday.\n[00:00:30] Priya: Let's go with Thursday for the demo.\n[00:00:38] Priya: Thanks.\n",
+   "done": [1]
+  },
+  {
+   "title": "Weekly product sync",
+   "held_on": "2026-11-30",
+   "team": "product",
+   "series": "weekly-product-sync",
+   "transcript": "[00:00:00] Priya: Quick sync.\n[00:00:05] Dana: I'll finish the onboarding checklist by Friday.\n[00:00:13] Priya: Demo is booked.\n[00:00:18] Marcus: I'll write the release notes by Wednesday.\n[00:00:26] Priya: Agreed, the checklist stays the launch blocker.\n[00:00:34] Priya: Thanks all.\n",
+   "done": []
+  },
+  {
+   "title": "Weekly product sync",
+   "held_on": "2026-12-07",
+   "team": "product",
+   "series": "weekly-product-sync",
+   "transcript": "[00:00:00] Priya: Weekly product sync.\n[00:00:06] Dana: Still working on it. I'll finish the onboarding checklist by Friday.\n[00:00:15] Marcus: Release notes slipped. I'll write the release notes today.\n[00:00:24] Priya: I'll send the customer a recap today.\n[00:00:32] Priya: We decided to keep the checklist as the launch blocker.\n[00:00:40] Priya: Thanks.\n",
+   "done": []
+  }
+ ]
+}

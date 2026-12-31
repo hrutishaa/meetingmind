@@ -7,6 +7,7 @@ Export:        GET /meetings/{id}/export?format=csv|slack|linear|jira|email[&onl
                GET /meetings/{id}/exports   (export ledger: what was already sent where, and the
                                              Linear/Jira state seen by the last `meetingmind sync`)
 Live:          WebSocket /ws/live streams transcript chunks in and action items out (see stream.py)
+Carry-over:    GET /series/{key}/carryover[?meeting=&format=json|brief|text|markdown] (see carryover.py)
 """
 
 from __future__ import annotations
@@ -34,6 +35,9 @@ class MeetingIn(BaseModel):
     title: str = Field(min_length=1, max_length=200, examples=["Weekly sync"])
     held_on: date = Field(examples=["2026-10-26"])
     team: str = Field(default="default", min_length=1, max_length=80)
+    series: str | None = Field(
+        default=None, max_length=80, description="Series key for recurring meetings. Defaults to a slug of the title."
+    )
     transcript: str = Field(
         min_length=1,
         max_length=MAX_TRANSCRIPT_CHARS,
@@ -110,7 +114,7 @@ def create_app(db_path: str | None = None) -> FastAPI:
         utts = parse_transcript(body.transcript)
         if not utts:
             raise HTTPException(422, "no speaker turns found in transcript")
-        mid = store.save_meeting(body.title, body.held_on.isoformat(), utts, team=body.team)
+        mid = store.save_meeting(body.title, body.held_on.isoformat(), utts, team=body.team, series=body.series)
         return {**store.get_meeting(mid), "stats": analyze(utts).to_dict(), "action_items": store.items(mid)}
 
     @app.get("/meetings", response_model=list[MeetingSummary])
@@ -247,6 +251,40 @@ def create_app(db_path: str | None = None) -> FastAPI:
                     await ws.send_json({"type": "error", "detail": "type must be 'chunk' or 'end'"})
         except WebSocketDisconnect:
             return  # client left mid-meeting; nothing was saved
+
+    @app.get("/series/{key}/carryover")
+    def series_carryover(
+        key: str,
+        meeting: int | None = Query(None, description="Meeting id in the series (default: the latest)."),
+        format: Literal["json", "brief", "text", "markdown"] = Query(
+            "json", description="json = carry-over report; brief/text/markdown = since-last-time pre-read."
+        ),
+    ):
+        """Open items carried from earlier meetings in this series, with stuck and re-raised flags.
+        `format=brief` returns the structured pre-read; `text` and `markdown` render that brief."""
+        from .carryover import (
+            build_brief,
+            build_carryover,
+            render_brief_markdown,
+            render_brief_text,
+            series_key,
+            series_meetings,
+        )
+
+        slug = series_key(key)
+        if not series_meetings(store, slug):
+            raise HTTPException(404, f"series {slug} not found")
+        try:
+            if format == "json":
+                return build_carryover(store, slug, meeting_id=meeting)
+            brief = build_brief(store, slug, meeting_id=meeting)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        if format == "brief":
+            return brief
+        body = render_brief_markdown(brief) if format == "markdown" else render_brief_text(brief)
+        media = "text/markdown; charset=utf-8" if format == "markdown" else "text/plain; charset=utf-8"
+        return Response(body, media_type=media)
 
     return app
 

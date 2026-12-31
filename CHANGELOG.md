@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+Recurring meetings: carry-over (M9).
+
+- Meetings get a `series` key. If you don't set one, it is a slug of the title (`Weekly sync` → `weekly-sync`). Older databases get the column on startup and fill it from each title.
+- `meetingmind carryover --db FILE --series KEY` (or `--sample`) finds the previous meeting in the series and lists still-open action items from earlier meetings, with owner, due date, and how many meetings each has been carried. Items carried 3 or more times are marked stuck.
+- If the current transcript re-raises an open item, a token-overlap match links the new wording to the original so the open list does not count it twice. Items marked done in between drop off.
+- `--brief` prints a since-last-time pre-read for the next meeting: open carried items by owner, stuck items, and decisions from the last meeting. `--markdown` switches the brief to Markdown. `--json` prints the structured report.
+- `GET /series/{key}/carryover` returns the same report. `format=brief|text|markdown` returns the pre-read. `POST /meetings` accepts an optional `series`.
+- Live demo: **Since last time** panel on a bundled sample series. CI checks the page matches `meetingmind carryover --sample --json`.
+
 ## 0.8.0 (Dec 16, 2026)
 
 Status sync back from Linear and Jira (M7b).

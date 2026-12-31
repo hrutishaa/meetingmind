@@ -8,7 +8,7 @@ It's a note-taking tool for meetings you run: paste a transcript, upload WebVTT 
 
 ## Try it
 
-Open the [live demo](https://hrutishaa.github.io/meetingmind/), click **Load sample**, or press **🎙 Live transcribe** (Chrome/Edge) and talk. Under the action items, **Export & follow up** turns them into a follow-up email draft, a Slack message, a CSV, or Linear/Jira issues, and **Sync back from Linear** shows what happens when someone finishes an issue there. Scroll down for the **team dashboard** across a sample team's meetings, and add your own transcript to it. Everything runs in your browser.
+Open the [live demo](https://hrutishaa.github.io/meetingmind/), click **Load sample**, or press **🎙 Live transcribe** (Chrome/Edge) and talk. Under the action items, **Export & follow up** turns them into a follow-up email draft, a Slack message, a CSV, or Linear/Jira issues, and **Sync back from Linear** shows what happens when someone finishes an issue there. Scroll down for the **team dashboard** across a sample team's meetings, add your own transcript to it, and open **Since last time** for a recurring series. Everything runs in your browser.
 
 ```bash
 pip install -e ".[dev]"
@@ -17,7 +17,8 @@ python -m meetingmind eval                              # precision/recall on 10
 python -m meetingmind dashboard --sample                # cross-meeting KPIs for a sample team
 python -m meetingmind export samples/weekly_sync.txt --format email   # follow-up email draft
 python -m meetingmind sync --db mm.db --dry-run         # what Linear/Jira say is done since you sent it
-python -m pytest -q                                     # 155 tests
+python -m meetingmind carryover --sample                # open items carried across a recurring series
+python -m pytest -q                                     # 167 tests
 ```
 
 From the sample 75-second sync, it finds 5 action items across 3 owners, for example:
@@ -49,6 +50,7 @@ docker build -t meetingmind . && docker run -p 8000:8000 -v mm:/data meetingmind
 | `GET /meetings/{id}/export?format=` | Action items as CSV, a Slack message, Linear or Jira issue payloads, or a follow-up email draft (see below). Add `&only_new=true` for Slack/Linear/Jira to leave out items already sent there. |
 | `GET /meetings/{id}/exports` | Export ledger: which items already reached Slack, Linear or Jira, with the issue key and time, plus the Linear/Jira state seen at the last `meetingmind sync`. |
 | `GET /dashboard?team=&as_of=` | Cross-meeting team dashboard: follow-through, owner load, overdue items, meeting load, talk balance trend (see below). |
+| `GET /series/{key}/carryover` | Open items carried from earlier meetings in a recurring series. `format=brief`, `text` or `markdown` returns the since-last-time pre-read. |
 | `GET /kpis`, `GET /kpis/{name}` | The named SQL KPIs (open items by owner, completion rate by team, and more). |
 
 ```bash
@@ -97,6 +99,21 @@ Overdue:
 How "overdue" works: spoken due phrases ("by Friday", "tomorrow", "next week", "end of month", "Nov 20", "11/20") are resolved to a calendar date **relative to the day the meeting was held** and stored in `action_items.due_on` (`meetingmind/dues.py`). An item is overdue when it is still open and that date is before `as_of`. Phrases that can't be pinned to a date ("soon", "asap") stay undated and are counted as "open with no due date" instead of being guessed. `PATCH /items/{id}` with a new `due` re-resolves the date, and databases created by v0.4.0 get the new column and a backfill automatically on startup.
 
 All KPIs are SQL over the SQLite store (`DASHBOARD_SQL` in `meetingmind/dashboard.py`, one CTE for the team filter, bound parameters only). The demo page recomputes them in JavaScript for the static site, and CI checks that the page and `meetingmind dashboard --sample --json` produce identical output for all teams and each team.
+
+## Recurring meetings: carry-over
+
+Weekly syncs and standups repeat. MeetingMind groups them with a series key (a slug of the title, or one you set when you save the meeting). Older databases get the column on startup and fill it from each meeting's title.
+
+`meetingmind carryover` and `GET /series/{key}/carryover` look at one meeting in the series, find the previous one, and list action items from earlier meetings that are still open. Each item shows the owner, due date, and how many later meetings it has been carried through. Three or more is flagged as stuck. If the new transcript raises the same work again, a token-overlap match ties it to the original item so it is not counted twice.
+
+```bash
+python -m meetingmind carryover --sample
+python -m meetingmind carryover --sample --brief          # since-last-time pre-read for the next meeting
+python -m meetingmind carryover --db mm.db --series weekly-product-sync --json
+curl 'localhost:8000/series/weekly-product-sync/carryover?format=markdown'
+```
+
+The brief lists open carried items by owner, stuck items, and decisions from the last meeting. The live demo has a **Since last time** panel on the bundled sample series, and CI checks that the page matches `meetingmind carryover --sample --json`.
 
 ## Export and follow-up (CSV, Slack, Linear, Jira, email)
 
@@ -222,8 +239,9 @@ The misses are what rules can't do: pronouns and implicit volunteering ("I can t
 | `meetingmind/transcript.py` | Parses `[00:01:23] Name: text`, `Name: text` and WebVTT `<v Name>` cues into timed utterances; estimates timing when there are no timestamps. |
 | `meetingmind/actions.py` | Finds commitments ("I'll…"), assignments ("Dana, can you…", "Marcus to…") and explicit "Action item:" lines, plus due dates. Never invents an owner who wasn't in the meeting, and keeps the verbatim sentence as evidence. |
 | `meetingmind/analytics.py` | Talk time and share per speaker, a balance score (1 − normalized Gini), questions, interruptions (overlapping turns), decisions. |
-| `meetingmind/store.py` | SQLite schema (meetings, utterances, action_items with `due_on`, the resolved due date, and the `exports` ledger) and named KPI queries: open items by owner, completion rate by team, average meeting length, talk share, items per meeting. |
+| `meetingmind/store.py` | SQLite schema (meetings with a `series` key, utterances, action_items with `due_on`, the resolved due date, and the `exports` ledger) and named KPI queries: open items by owner, completion rate by team, average meeting length, talk share, items per meeting. |
 | `meetingmind/dashboard.py` | Cross-meeting dashboard: named SQL queries (summary, owner load, team meeting load, per-meeting trend, overdue), weekly talk-balance trend, text report, bundled sample team. |
+| `meetingmind/carryover.py` | Recurring series: still-open items from earlier meetings, carry counts, stuck items, re-raised matches, and a since-last-time brief. |
 | `meetingmind/export.py` | Exporters (CSV, Slack Block Kit, Linear GraphQL, Jira bulk create, follow-up email draft) as pure functions, plus opt-in sending with credentials from env vars. |
 | `meetingmind/dues.py` | Resolves spoken due phrases to calendar dates relative to the meeting day; unknown phrases stay undated. |
 | `meetingmind/api.py` | FastAPI app: create meetings, list and update action items, read KPIs; OpenAPI docs at `/docs`; `/ws/live` WebSocket. |
@@ -236,7 +254,7 @@ The misses are what rules can't do: pronouns and implicit volunteering ("I can t
 Rules are free, instant, deterministic and easy to test, so they're the baseline and the fallback. The LLM path adds recall on messy speech, but model output is checked against the transcript before anyone sees it, which catches hallucinated tasks and owners.
 
 ### Demo parity
-The browser demo (`docs/index.html`) is a JavaScript port of the same logic. CI runs `scripts/demo_parity.js` to check that the demo and the Python package extract identical action items from the sample and produce an identical team dashboard for the sample team and identical export payloads in all five formats.
+The browser demo (`docs/index.html`) is a JavaScript port of the same logic. CI runs `scripts/demo_parity.js` to check that the demo and the Python package extract identical action items from the sample and produce an identical team dashboard for the sample team, identical export payloads in all five formats, and an identical carry-over report for the sample series.
 
 ## Roadmap
-Done: M1 core, M2 API, M3 live streaming, M4 LLM mode with evals, M5 team dashboard, M6 integrations (v0.6.0), M7a export ledger so re-sending never duplicates issues (v0.7.0), M7b status sync back from Linear/Jira (v0.8.0). Next: a weekly digest of open and overdue items per owner. See [CHANGELOG.md](CHANGELOG.md) for what changed in each version and [ROADMAP.md](ROADMAP.md) for the plan.
+Done: M1 core, M2 API, M3 live streaming, M4 LLM mode with evals, M5 team dashboard, M6 integrations (v0.6.0), M7a export ledger so re-sending never duplicates issues (v0.7.0), M7b status sync back from Linear/Jira (v0.8.0). Recurring-meeting carry-over is in the unreleased notes. Next: a weekly digest of open and overdue items per owner. See [CHANGELOG.md](CHANGELOG.md) for what changed in each version and [ROADMAP.md](ROADMAP.md) for the plan.
