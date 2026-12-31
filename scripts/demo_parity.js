@@ -1,6 +1,7 @@
 // Runs the browser demo's logic on the sample and checks it matches the Python package:
-// action items for samples/weekly_sync.txt, the team dashboard for the bundled sample team, and every
-// export format (CSV, Slack, Linear, Jira, follow-up email) for the sample meeting, and the sync-back rule.
+// action items for samples/weekly_sync.txt, the team dashboard for the bundled sample team, every
+// export format (CSV, Slack, Linear, Jira, follow-up email) for the sample meeting, the sync-back rule,
+// and carry-over for the bundled recurring series.
 // Usage: python -m meetingmind analyze samples/weekly_sync.txt > py.json && node scripts/demo_parity.js py.json
 const fs = require("fs");
 const html = fs.readFileSync(__dirname + "/../docs/index.html", "utf8");
@@ -12,7 +13,7 @@ global.document = {
   getElementById: id => els[id] || (els[id] = { value: "", textContent: "", innerHTML: "", style: {} }),
   createElement: () => ({}),
 };
-eval(js + "\nglobal.__items = actions(parse(SAMPLE));\nglobal.__dash = (t) => dashboard(TEAM.as_of, t, TEAM.meetings);\nglobal.__TEAM = TEAM;\nglobal.__planSync = planSync;\nglobal.__export = (f, m, held, opt) => { const us = parse(SAMPLE); return exportAs(f, m, exportItems(us, held), decisions(us), opt); };");
+eval(js + "\nglobal.__items = actions(parse(SAMPLE));\nglobal.__dash = (t) => dashboard(TEAM.as_of, t, TEAM.meetings);\nglobal.__TEAM = TEAM;\nglobal.__planSync = planSync;\nglobal.__export = (f, m, held, opt) => { const us = parse(SAMPLE); return exportAs(f, m, exportItems(us, held), decisions(us), opt); };\nglobal.__carry = (id) => buildCarryover(SERIES, id);\nglobal.__brief = (id) => buildBrief(SERIES, id);\nglobal.__SERIES = SERIES;");
 const py = JSON.parse(fs.readFileSync(process.argv[2], "utf8")).action_items;
 const pick = a => a.map(i => [i.owner, i.task, i.due]);
 const ok = JSON.stringify(pick(global.__items)) === JSON.stringify(pick(py));
@@ -61,4 +62,20 @@ for (const reopen of [false, true]) {
   console.log(same ? `sync parity OK (reopen=${reopen}: ${JSON.parse(got).map(p => p.change).join(", ")})` : `SYNC MISMATCH (reopen=${reopen})\n${got}\n${want}`);
   syncOk = syncOk && same;
 }
-process.exit(ok && dashOk && exportOk && syncOk ? 0 : 1);
+// Carry-over: the demo's series report vs. `meetingmind carryover --sample --json`.
+let carryOk = true;
+for (const meeting of [null, 1, 2, 3, 4]) {
+  const args = ["-m", "meetingmind", "carryover", "--sample", "--json", ...(meeting ? ["--meeting", String(meeting)] : [])];
+  const want = JSON.parse(execFileSync(python, args, { cwd: __dirname + "/..", encoding: "utf8" }));
+  const got = global.__carry(meeting);
+  const same = JSON.stringify(got) === JSON.stringify(want);
+  console.log(same ? `carryover parity OK (${meeting ? "meeting " + meeting : "latest"}: ${want.carried.length} carried, ${want.stuck.length} stuck)`
+                   : `CARRYOVER MISMATCH (${meeting || "latest"})\n${JSON.stringify(got)}\n${JSON.stringify(want)}`);
+  carryOk = carryOk && same;
+}
+const briefWant = JSON.parse(execFileSync(python, ["-m", "meetingmind", "carryover", "--sample", "--brief", "--json"], { cwd: __dirname + "/..", encoding: "utf8" }));
+const briefGot = global.__brief(null);
+const briefSame = JSON.stringify(briefGot) === JSON.stringify(briefWant);
+console.log(briefSame ? `brief parity OK (${briefWant.open} open, ${briefWant.stuck.length} stuck)` : `BRIEF MISMATCH\n${JSON.stringify(briefGot)}\n${JSON.stringify(briefWant)}`);
+carryOk = carryOk && briefSame;
+process.exit(ok && dashOk && exportOk && syncOk && carryOk ? 0 : 1);

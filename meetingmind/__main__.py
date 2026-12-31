@@ -1,6 +1,7 @@
 """CLI: python -m meetingmind analyze transcript.txt [--llm] | eval [--llm] | dashboard (--db FILE | --sample)
                          | export (transcript.txt | --db FILE --meeting ID) --format csv|slack|linear|jira|email [--send [--resend]]
-                         | sync --db FILE [--meeting ID] [--target linear|jira] [--dry-run] [--reopen]"""
+                         | sync --db FILE [--meeting ID] [--target linear|jira] [--dry-run] [--reopen]
+                         | carryover (--db FILE --series KEY | --sample) [--meeting ID] [--brief] [--json]"""
 
 import argparse
 import json
@@ -213,6 +214,48 @@ def _sync(args) -> int:
     return 0
 
 
+def _carryover(args) -> int:
+    from .carryover import (
+        SAMPLE_SERIES,
+        build_brief,
+        build_carryover,
+        load_sample,
+        render_brief_markdown,
+        render_brief_text,
+        render_text,
+        series_key,
+    )
+    from .store import Store
+
+    if args.sample:
+        store = load_sample()
+        series = args.series or SAMPLE_SERIES
+    else:
+        if not args.db or not Path(args.db).is_file():
+            print(f"no database at {args.db} (the API writes one when MEETINGMIND_DB is set)", file=sys.stderr)
+            return 2
+        if not args.series:
+            print("carryover --db needs --series KEY (slug of the meeting title, e.g. weekly-sync)", file=sys.stderr)
+            return 2
+        store, series = Store(args.db), args.series
+    try:
+        if args.brief:
+            brief = build_brief(store, series, meeting_id=args.meeting)
+            if args.json:
+                print(json.dumps(brief, indent=2, ensure_ascii=False))
+            elif args.markdown:
+                print(render_brief_markdown(brief), end="")
+            else:
+                print(render_brief_text(brief))
+        else:
+            report = build_carryover(store, series, meeting_id=args.meeting)
+            print(json.dumps(report, indent=2, ensure_ascii=False) if args.json else render_text(report))
+    except KeyError as exc:
+        print(f"no series {series_key(series)!r} in this database ({exc})", file=sys.stderr)
+        return 2
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="meetingmind")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -256,10 +299,20 @@ def main(argv: list[str] | None = None) -> int:
     y.add_argument("--reopen", action="store_true", help="also reopen items that are done here but open in the tracker")
     y.add_argument("--verbose", "-v", action="store_true", help="also list issues with no change")
     y.add_argument("--json", action="store_true")
+    c = sub.add_parser("carryover", help="open items carried from earlier meetings in the same series, plus a since-last-time brief")
+    src_c = c.add_mutually_exclusive_group(required=True)
+    src_c.add_argument("--db", help="SQLite file written by the API (MEETINGMIND_DB)")
+    src_c.add_argument("--sample", action="store_true", help="use the bundled fictional recurring series")
+    c.add_argument("--series", help="series key (default with --sample: weekly-product-sync)")
+    c.add_argument("--meeting", type=int, help="meeting id in the series (default: the latest)")
+    c.add_argument("--brief", action="store_true", help="print the since-last-time pre-read for the next meeting")
+    c.add_argument("--markdown", action="store_true", help="with --brief: Markdown instead of plain text")
+    c.add_argument("--json", action="store_true")
     args = p.parse_args(argv)
     if args.cmd == "export" and bool(args.path) == bool(args.db):
         p.error("export needs a transcript path or --db FILE --meeting ID (not both)")
-    return {"analyze": _analyze, "eval": _eval, "dashboard": _dashboard, "export": _export, "sync": _sync}[args.cmd](args)
+    return {"analyze": _analyze, "eval": _eval, "dashboard": _dashboard, "export": _export, "sync": _sync,
+            "carryover": _carryover}[args.cmd](args)
 
 
 if __name__ == "__main__":

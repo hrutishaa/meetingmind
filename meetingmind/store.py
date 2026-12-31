@@ -12,7 +12,8 @@ from .transcript import Utterance
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meetings (
-  id INTEGER PRIMARY KEY, title TEXT NOT NULL, held_on TEXT NOT NULL, team TEXT NOT NULL DEFAULT 'default'
+  id INTEGER PRIMARY KEY, title TEXT NOT NULL, held_on TEXT NOT NULL, team TEXT NOT NULL DEFAULT 'default',
+  series TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS utterances (
   id INTEGER PRIMARY KEY, meeting_id INTEGER NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
@@ -72,6 +73,7 @@ class Store:
         self.db.executescript(SCHEMA)
         self.lock = threading.RLock()
         self._migrate()
+        self._ensure_series()
 
     def _migrate(self) -> None:
         """Upgrade older databases in place: v0.5.0 added action_items.due_on (resolved calendar
@@ -93,10 +95,30 @@ class Store:
                 [(_iso(resolve_due(r["due"], r["held_on"])), r["id"]) for r in rows],
             )
 
-    def save_meeting(self, title: str, held_on: str, utterances: list[Utterance], team: str = "default") -> int:
+    def _ensure_series(self) -> None:
+        """Add meetings.series on older databases and fill it from the title when it is empty."""
+        from .carryover import series_key
+
+        cols = {r["name"] for r in self.db.execute("PRAGMA table_info(meetings)")}
+        with self.lock, self.db:
+            if "series" not in cols:
+                self.db.execute("ALTER TABLE meetings ADD COLUMN series TEXT NOT NULL DEFAULT ''")
+            rows = self.db.execute("SELECT id, title, series FROM meetings").fetchall()
+            missing = [(series_key(r["title"]), r["id"]) for r in rows if not (r["series"] or "").strip()]
+            if missing:
+                self.db.executemany("UPDATE meetings SET series = ? WHERE id = ?", missing)
+            self.db.execute("CREATE INDEX IF NOT EXISTS ix_meetings_series ON meetings(series)")
+
+    def save_meeting(
+        self, title: str, held_on: str, utterances: list[Utterance], team: str = "default", series: str | None = None
+    ) -> int:
+        from .carryover import series_key
+
+        key = series_key(title, series)
         with self.lock, self.db:
             cur = self.db.execute(
-                "INSERT INTO meetings (title, held_on, team) VALUES (?, ?, ?)", (title, held_on, team)
+                "INSERT INTO meetings (title, held_on, team, series) VALUES (?, ?, ?, ?)",
+                (title, held_on, team, key),
             )
             mid = cur.lastrowid
             self.db.executemany(
